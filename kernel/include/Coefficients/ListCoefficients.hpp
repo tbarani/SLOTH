@@ -31,4 +31,5 @@
 #include "Coefficients/FileCoefficient.hpp"
 #include "Coefficients/MfemFileCoefficient.hpp"
 #include "Coefficients/ProductFunctionCoefficients.hpp"
+#include "Coefficients/SpecialFunctions.hpp"
 #include "Coefficients/SumFunctionCoefficients.hpp"

@@ -70,6 +70,92 @@ class Dot(sp.Function):
         return f"\\nabla {a} \\cdot \\nabla {b}"
 
 
+class wright_omega(sp.Function):
+    """
+    Wright omega function x = omega(u) solving x + log(x) = u for x > 0.
+    """
+    nargs = (1,)
+
+    def fdiff(self, argindex=1):
+        w = wright_omega(self.args[0])
+        return w / (1 + w)
+
+    def _latex(self, printer):
+        return f"\\omega\\left({printer._print(self.args[0])}\\right)"
+
+
+class carnahan_starling_y(sp.Function):
+    """
+    Packing fraction y in (0, 1) solving the Carnahan-Starling chemical potential inversion
+    log(y) + y * (8 - 9y + 3y^2) / (1 - y)^3 = u.
+    """
+    nargs = (1,)
+
+    def fdiff(self, argindex=1):
+        y = carnahan_starling_y(self.args[0])
+        return y * (1 - y)**4 / (1 + 4 * y + 4 * y**2 - 4 * y**3 + y**4)
+
+    def _latex(self, printer):
+        return f"y_{{\\mathrm{{CS}}}}\\left({printer._print(self.args[0])}\\right)"
+
+
+class log1p(sp.Function):
+    """
+    Natural logarithm of 1 + x, accurate near x = 0.
+    """
+    nargs = (1,)
+
+    def fdiff(self, argindex=1):
+        return 1 / (1 + self.args[0])
+
+    def _latex(self, printer):
+        return f"\\ln\\left(1 + {printer._print(self.args[0])}\\right)"
+
+
+class softplus(sp.Function):
+    """
+    Overflow-free softplus function ln(1 + exp(u)).
+    """
+    nargs = (1,)
+
+    def fdiff(self, argindex=1):
+        return sigmoid(self.args[0])
+
+    def _latex(self, printer):
+        return f"\\ln\\left(1 + e^{{{printer._print(self.args[0])}}}\\right)"
+
+
+class sigmoid(sp.Function):
+    """
+    Overflow-free logistic sigmoid function 1 / (1 + exp(-u)).
+    """
+    nargs = (1,)
+
+    def fdiff(self, argindex=1):
+        s = sigmoid(self.args[0])
+        return s * (1 - s)
+
+    def _latex(self, printer):
+        return f"\\sigma\\left({printer._print(self.args[0])}\\right)"
+
+
+SPECIAL_FUNCTIONS = {
+    "wright_omega": wright_omega,
+    "carnahan_starling_y": carnahan_starling_y,
+    "log1p": log1p,
+    "softplus": softplus,
+    "sigmoid": sigmoid,
+}
+
+SPECIAL_USER_FUNCTIONS = {
+    "wright_omega": "SlothMath::wright_omega",
+    "carnahan_starling_y": "SlothMath::carnahan_starling_y",
+    "log1p": "log1p",
+    "softplus": "SlothMath::softplus",
+    "sigmoid": "SlothMath::sigmoid",
+}
+
+
 class ReportPrinter(LatexPrinter):
     """
     LaTeX printer with an explicit thin space between factors (names such as xe, ye or dvol
@@ -174,6 +260,7 @@ class ExpressionParser:
 
     def _locals(self, expression: str) -> dict:
         local_dict = dict(self.symbols)
+        local_dict.update(SPECIAL_FUNCTIONS)
         if self.spec.is_gradient:
             local_dict["dot"] = Dot
         if self.spec.is_variational:

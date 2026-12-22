@@ -128,6 +128,7 @@ sloth_add_unit_test(NAME Coefficients
                             Coefficients/test_MfemCoefficients.cpp
                             Coefficients/test_VariationalCoefficients.cpp
                             Coefficients/test_AverageCoefficient.cpp
+                            Coefficients/test_SpecialFunctions.cpp
                     COEFFICIENTS_JSON Coefficients/CoefficientExample.json)
 
 # eval_at_points with the MFEM "debug" device (memory managed as with a GPU, loops run on the

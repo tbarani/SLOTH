@@ -1,0 +1,163 @@
+[
+    {
+        "expression": "4.21875*sdot(eta(1..6))",
+        "variables": "eta(1..6)",
+        "class_name": "FgVpGradEnergy",
+        "outputfile": "FissionGasCoefficients",
+        "gradient": true
+    },
+    {
+        "expression": "(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 5)))/(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 6)) + eps)",
+        "constants": "(eps:1.0e-12)",
+        "variables": "eta(1..6),muv,mug",
+        "class_name": "FgVpMatrixFraction",
+        "outputfile": "FissionGasCoefficients"
+    },
+    {
+        "expression": "(eta6*eta6*eta6*eta6)/(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 6)) + eps)",
+        "constants": "(eps:1.0e-12)",
+        "variables": "eta(1..6),muv,mug",
+        "class_name": "FgVpBubbleFraction",
+        "outputfile": "FissionGasCoefficients"
+    },
+    {
+        "expression": "mbar*(Sum(eta[i]*eta[i]*eta[i]*eta[i]/4 - eta[i]*eta[i]/2, (i, 1, 6)) + 0.5*gmm*(Sum((eta[i]*eta[i])*(eta[j]*eta[j]), (i, 1, 5), (j, 1, 5)) - Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 5))) + gmb*eta6*eta6*Sum(eta[i]*eta[i], (i, 1, 5)) + 1/4) + (Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 5)))/(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 6)) + eps)*(-(kBT/Va)*(softplus((muv - Evf)/kBT) + softplus((mug - Egf)/kBT))) + (eta6*eta6*eta6*eta6)/(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 6)) + eps)*(-(kBT/b)*(wright_omega(ln_b_n0 + (mug - muv)/kBT)) - muv/Va - muv*muv/(2*kUb*Va*Va))",
+        "constants": "(mbar:0.00029296875),(gmm:1.5),(gmb:0.922),(kBT:0.00038830753125),(Va:0.0409),(b:0.085),(ln_b_n0:0.7315211934415605),(Evf:0.007510202972002),(Egf:0.002503400990667),(kUb:7.8125),(eps:1.0e-12)",
+        "variables": "eta(1..6),muv,mug",
+        "class_name": "FgVpGrandPotential",
+        "outputfile": "FissionGasCoefficients"
+    },
+    {
+        "expression": "(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 5)))/(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 6)) + eps)*Dvm*(sigmoid((muv - Evf)/kBT)*(1 - sigmoid((muv - Evf)/kBT))/(Va*kBT)) + (eta6*eta6*eta6*eta6)/(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 6)) + eps)*Dvb*(((wright_omega(ln_b_n0 + (mug - muv)/kBT))/(b*kBT*(1 + (wright_omega(ln_b_n0 + (mug - muv)/kBT)))*(1 + (wright_omega(ln_b_n0 + (mug - muv)/kBT)))*(1 + (wright_omega(ln_b_n0 + (mug - muv)/kBT))))) + 1/(kUb*Va*Va))",
+        "constants": "(kBT:0.00038830753125),(Va:0.0409),(b:0.085),(ln_b_n0:0.7315211934415605),(Evf:0.007510202972002),(kUb:7.8125),(Dvm:82975317.0),(Dvb:100.0),(eps:1.0e-12)",
+        "variables": "eta(1..6),muv,mug",
+        "class_name": "FgVpMobilityVac",
+        "outputfile": "FissionGasCoefficients"
+    },
+    {
+        "expression": "(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 5)))/(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 6)) + eps)*Dgm*(sigmoid((mug - Egf)/kBT)*(1 - sigmoid((mug - Egf)/kBT))/(Va*kBT)) + (eta6*eta6*eta6*eta6)/(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 6)) + eps)*Dgb*((wright_omega(ln_b_n0 + (mug - muv)/kBT))/(b*kBT*(1 + (wright_omega(ln_b_n0 + (mug - muv)/kBT)))*(1 + (wright_omega(ln_b_n0 + (mug - muv)/kBT)))*(1 + (wright_omega(ln_b_n0 + (mug - muv)/kBT)))))",
+        "constants": "(kBT:0.00038830753125),(Va:0.0409),(b:0.085),(ln_b_n0:0.7315211934415605),(Egf:0.002503400990667),(Dgm:0.330612),(Dgb:15.0),(eps:1.0e-12)",
+        "variables": "eta(1..6),muv,mug",
+        "class_name": "FgVpMobilityGas",
+        "outputfile": "FissionGasCoefficients"
+    },
+    {
+        "expression": "(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 5)))/(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 6)) + eps)*sigmoid((muv - Evf)/kBT)/Va + (eta6*eta6*eta6*eta6)/(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 6)) + eps)*(1/Va - ((wright_omega(ln_b_n0 + (mug - muv)/kBT))/(b*(1 + (wright_omega(ln_b_n0 + (mug - muv)/kBT))))) + muv/(kUb*Va*Va))",
+        "constants": "(kBT:0.00038830753125),(Va:0.0409),(b:0.085),(ln_b_n0:0.7315211934415605),(Evf:0.007510202972002),(kUb:7.8125),(eps:1.0e-12)",
+        "variables": "eta(1..6),muv,mug",
+        "class_name": "FgVpDensityVac",
+        "outputfile": "FissionGasCoefficients"
+    },
+    {
+        "expression": "(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 5)))/(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 6)) + eps)*sigmoid((mug - Egf)/kBT)/Va + (eta6*eta6*eta6*eta6)/(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 6)) + eps)*((wright_omega(ln_b_n0 + (mug - muv)/kBT))/(b*(1 + (wright_omega(ln_b_n0 + (mug - muv)/kBT)))))",
+        "constants": "(kBT:0.00038830753125),(Va:0.0409),(b:0.085),(ln_b_n0:0.7315211934415605),(Egf:0.002503400990667),(eps:1.0e-12)",
+        "variables": "eta(1..6),muv,mug",
+        "class_name": "FgVpDensityGas",
+        "outputfile": "FissionGasCoefficients"
+    },
+    {
+        "expression": "(kBT/b)*(wright_omega(ln_b_n0 + (mug - muv)/kBT))",
+        "constants": "(kBT:0.00038830753125),(b:0.085),(ln_b_n0:0.7315211934415605)",
+        "variables": "eta(1..6),muv,mug",
+        "class_name": "FgVpPressure",
+        "outputfile": "FissionGasCoefficients"
+    },
+    {
+        "expression": "(eta6*eta6*eta6*eta6)/(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 6)) + eps)*(kBT/b)*(wright_omega(ln_b_n0 + (mug - muv)/kBT))",
+        "constants": "(kBT:0.00038830753125),(b:0.085),(ln_b_n0:0.7315211934415605),(eps:1.0e-12)",
+        "variables": "eta(1..6),muv,mug",
+        "class_name": "FgVpBubblePressure",
+        "outputfile": "FissionGasCoefficients"
+    },
+    {
+        "expression": "(eta6*eta6*eta6*eta6)/(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 6)) + eps)*Va*((wright_omega(ln_b_n0 + (mug - muv)/kBT))/(b*(1 + (wright_omega(ln_b_n0 + (mug - muv)/kBT)))))",
+        "constants": "(kBT:0.00038830753125),(Va:0.0409),(b:0.085),(ln_b_n0:0.7315211934415605),(eps:1.0e-12)",
+        "variables": "eta(1..6),muv,mug",
+        "class_name": "FgVpBubbleGasFraction",
+        "outputfile": "FissionGasCoefficients"
+    },
+    {
+        "expression": "(eta6*eta6*eta6*eta6)/(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 6)) + eps)*Va*(1/Va - ((wright_omega(ln_b_n0 + (mug - muv)/kBT))/(b*(1 + (wright_omega(ln_b_n0 + (mug - muv)/kBT))))) + muv/(kUb*Va*Va))",
+        "constants": "(kBT:0.00038830753125),(Va:0.0409),(b:0.085),(ln_b_n0:0.7315211934415605),(kUb:7.8125),(eps:1.0e-12)",
+        "variables": "eta(1..6),muv,mug",
+        "class_name": "FgVpBubbleVacFraction",
+        "outputfile": "FissionGasCoefficients"
+    },
+    {
+        "expression": "(Va*((wright_omega(ln_b_n0 + (mug - muv)/kBT))/(b*(1 + (wright_omega(ln_b_n0 + (mug - muv)/kBT))))))/(1 - Va*((wright_omega(ln_b_n0 + (mug - muv)/kBT))/(b*(1 + (wright_omega(ln_b_n0 + (mug - muv)/kBT))))) + eps)",
+        "constants": "(kBT:0.00038830753125),(Va:0.0409),(b:0.085),(ln_b_n0:0.7315211934415605),(eps:1.0e-12)",
+        "variables": "eta(1..6),muv,mug",
+        "class_name": "FgVpGasVacancyRatio",
+        "outputfile": "FissionGasCoefficients"
+    },
+    {
+        "expression": "mbar*(Sum(eta[i]*eta[i]*eta[i]*eta[i]/4 - eta[i]*eta[i]/2, (i, 1, 6)) + 0.5*gmm*(Sum((eta[i]*eta[i])*(eta[j]*eta[j]), (i, 1, 5), (j, 1, 5)) - Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 5))) + gmb*eta6*eta6*Sum(eta[i]*eta[i], (i, 1, 5)) + 1/4) + (Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 5)))/(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 6)) + eps)*(-(kBT/Va)*(softplus((muv - Evf)/kBT) + softplus((mug - Egf)/kBT))) + (eta6*eta6*eta6*eta6)/(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 6)) + eps)*(-(kBT/vhs)*((carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))*(1 + (carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)) + (carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))*(carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)) - (carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))*(carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))*(carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)))/((1 - (carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)))*(1 - (carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)))*(1 - (carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))))) - muv/Va - muv*muv/(2*kUb*Va*Va))",
+        "constants": "(mbar:0.00029296875),(gmm:1.5),(gmb:0.922),(kBT:0.00038830753125),(Va:0.0409),(vhs:0.02125),(ln_vhs_n0:-0.65477316767833),(Evf:0.007510202972002),(Egf:0.002503400990667),(kUb:7.8125),(eps:1.0e-12)",
+        "variables": "eta(1..6),muv,mug",
+        "class_name": "FgVpGrandPotentialCS",
+        "outputfile": "FissionGasCoefficients"
+    },
+    {
+        "expression": "(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 5)))/(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 6)) + eps)*Dvm*(sigmoid((muv - Evf)/kBT)*(1 - sigmoid((muv - Evf)/kBT))/(Va*kBT)) + (eta6*eta6*eta6*eta6)/(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 6)) + eps)*Dvb*(((carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))*(1 - (carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)))*(1 - (carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)))*(1 - (carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)))*(1 - (carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)))/(vhs*kBT*(1 + 4*(carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)) + 4*(carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))*(carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)) - 4*(carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))*(carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))*(carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)) + (carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))*(carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))*(carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))*(carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))))) + 1/(kUb*Va*Va))",
+        "constants": "(kBT:0.00038830753125),(Va:0.0409),(vhs:0.02125),(ln_vhs_n0:-0.65477316767833),(Evf:0.007510202972002),(kUb:7.8125),(Dvm:82975317.0),(Dvb:100.0),(eps:1.0e-12)",
+        "variables": "eta(1..6),muv,mug",
+        "class_name": "FgVpMobilityVacCS",
+        "outputfile": "FissionGasCoefficients"
+    },
+    {
+        "expression": "(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 5)))/(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 6)) + eps)*Dgm*(sigmoid((mug - Egf)/kBT)*(1 - sigmoid((mug - Egf)/kBT))/(Va*kBT)) + (eta6*eta6*eta6*eta6)/(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 6)) + eps)*Dgb*((carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))*(1 - (carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)))*(1 - (carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)))*(1 - (carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)))*(1 - (carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)))/(vhs*kBT*(1 + 4*(carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)) + 4*(carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))*(carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)) - 4*(carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))*(carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))*(carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)) + (carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))*(carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))*(carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))*(carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)))))",
+        "constants": "(kBT:0.00038830753125),(Va:0.0409),(vhs:0.02125),(ln_vhs_n0:-0.65477316767833),(Egf:0.002503400990667),(Dgm:0.330612),(Dgb:15.0),(eps:1.0e-12)",
+        "variables": "eta(1..6),muv,mug",
+        "class_name": "FgVpMobilityGasCS",
+        "outputfile": "FissionGasCoefficients"
+    },
+    {
+        "expression": "(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 5)))/(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 6)) + eps)*sigmoid((muv - Evf)/kBT)/Va + (eta6*eta6*eta6*eta6)/(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 6)) + eps)*(1/Va - ((carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))/vhs) + muv/(kUb*Va*Va))",
+        "constants": "(kBT:0.00038830753125),(Va:0.0409),(vhs:0.02125),(ln_vhs_n0:-0.65477316767833),(Evf:0.007510202972002),(kUb:7.8125),(eps:1.0e-12)",
+        "variables": "eta(1..6),muv,mug",
+        "class_name": "FgVpDensityVacCS",
+        "outputfile": "FissionGasCoefficients"
+    },
+    {
+        "expression": "(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 5)))/(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 6)) + eps)*sigmoid((mug - Egf)/kBT)/Va + (eta6*eta6*eta6*eta6)/(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 6)) + eps)*((carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))/vhs)",
+        "constants": "(kBT:0.00038830753125),(Va:0.0409),(vhs:0.02125),(ln_vhs_n0:-0.65477316767833),(Egf:0.002503400990667),(eps:1.0e-12)",
+        "variables": "eta(1..6),muv,mug",
+        "class_name": "FgVpDensityGasCS",
+        "outputfile": "FissionGasCoefficients"
+    },
+    {
+        "expression": "(kBT/vhs)*((carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))*(1 + (carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)) + (carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))*(carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)) - (carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))*(carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))*(carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)))/((1 - (carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)))*(1 - (carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)))*(1 - (carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)))))",
+        "constants": "(kBT:0.00038830753125),(vhs:0.02125),(ln_vhs_n0:-0.65477316767833)",
+        "variables": "eta(1..6),muv,mug",
+        "class_name": "FgVpPressureCS",
+        "outputfile": "FissionGasCoefficients"
+    },
+    {
+        "expression": "(eta6*eta6*eta6*eta6)/(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 6)) + eps)*(kBT/vhs)*((carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))*(1 + (carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)) + (carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))*(carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)) - (carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))*(carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))*(carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)))/((1 - (carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)))*(1 - (carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)))*(1 - (carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT)))))",
+        "constants": "(kBT:0.00038830753125),(vhs:0.02125),(ln_vhs_n0:-0.65477316767833),(eps:1.0e-12)",
+        "variables": "eta(1..6),muv,mug",
+        "class_name": "FgVpBubblePressureCS",
+        "outputfile": "FissionGasCoefficients"
+    },
+    {
+        "expression": "(eta6*eta6*eta6*eta6)/(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 6)) + eps)*Va*((carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))/vhs)",
+        "constants": "(kBT:0.00038830753125),(Va:0.0409),(vhs:0.02125),(ln_vhs_n0:-0.65477316767833),(eps:1.0e-12)",
+        "variables": "eta(1..6),muv,mug",
+        "class_name": "FgVpBubbleGasFractionCS",
+        "outputfile": "FissionGasCoefficients"
+    },
+    {
+        "expression": "(eta6*eta6*eta6*eta6)/(Sum(eta[i]*eta[i]*eta[i]*eta[i], (i, 1, 6)) + eps)*Va*(1/Va - ((carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))/vhs) + muv/(kUb*Va*Va))",
+        "constants": "(kBT:0.00038830753125),(Va:0.0409),(vhs:0.02125),(ln_vhs_n0:-0.65477316767833),(kUb:7.8125),(eps:1.0e-12)",
+        "variables": "eta(1..6),muv,mug",
+        "class_name": "FgVpBubbleVacFractionCS",
+        "outputfile": "FissionGasCoefficients"
+    },
+    {
+        "expression": "(Va*((carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))/vhs))/(1 - Va*((carnahan_starling_y(ln_vhs_n0 + (mug - muv)/kBT))/vhs) + eps)",
+        "constants": "(kBT:0.00038830753125),(Va:0.0409),(vhs:0.02125),(ln_vhs_n0:-0.65477316767833),(eps:1.0e-12)",
+        "variables": "eta(1..6),muv,mug",
+        "class_name": "FgVpGasVacancyRatioCS",
+        "outputfile": "FissionGasCoefficients"
+    }
+]
