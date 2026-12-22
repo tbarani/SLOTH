@@ -138,4 +138,36 @@
 	"class_name":"EnergyTwoVariables",
 	"outputfile":"VariationalCases"
 	}
+	,
+	{
+	"expression":"-(kBT/b)*wright_omega(a + (mug - muv)/kBT)",
+	"variables":"muv,mug",
+	"constants":"(a:0.7315211934415605),(b:2.0782396088019564),(kBT:1.0)",
+	"class_name":"SpecialWrightOmega",
+	"outputfile":"SpecialFunctionCases"
+	}
+	,
+	{
+	"expression":"-(kBT/vhs)*(carnahan_starling_y(a + (mug - muv)/kBT))*(1 + (carnahan_starling_y(a + (mug - muv)/kBT)) + (carnahan_starling_y(a + (mug - muv)/kBT))*(carnahan_starling_y(a + (mug - muv)/kBT)) - (carnahan_starling_y(a + (mug - muv)/kBT))*(carnahan_starling_y(a + (mug - muv)/kBT))*(carnahan_starling_y(a + (mug - muv)/kBT)))/((1 - (carnahan_starling_y(a + (mug - muv)/kBT)))*(1 - (carnahan_starling_y(a + (mug - muv)/kBT)))*(1 - (carnahan_starling_y(a + (mug - muv)/kBT))))",
+	"variables":"muv,mug",
+	"constants":"(a:-0.65477316767833),(vhs:0.5195599022004891),(kBT:1.0)",
+	"class_name":"SpecialCarnahanStarling",
+	"outputfile":"SpecialFunctionCases"
+	}
+	,
+	{
+	"expression":"-(kBT/Va)*log1p(exp((muv - Evf)/kBT) + exp((mug - Egf)/kBT))",
+	"variables":"muv,mug",
+	"constants":"(kBT:1.0),(Va:1.0),(Evf:6.214608098422191),(Egf:13.815510557964274)",
+	"class_name":"SpecialLog1p",
+	"outputfile":"SpecialFunctionCases"
+	}
+	,
+	{
+	"expression":"-(kBT/Va)*(softplus((muv - Evf)/kBT) + softplus((mug - Egf)/kBT))",
+	"variables":"muv,mug",
+	"constants":"(kBT:0.00038830753125),(Va:0.0409),(Evf:0.007510202972002),(Egf:0.002503400990667)",
+	"class_name":"SpecialSoftplus",
+	"outputfile":"SpecialFunctionCases"
+	}
 ]

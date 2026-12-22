@@ -61,8 +61,9 @@ CONSTANT_KEYWORDS = {"R", "K", "NA", "H", TIME_VALUE}
 
 # Functions translated in C++
 ALLOWED_FUNCTIONS = {"sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh",
-                     "asinh", "acosh", "atanh", "exp", "log", "sqrt", "Abs", "Max", "Min",
-                     "sign", "floor", "ceiling", "erf", "erfc"}
+                     "asinh", "acosh", "atanh", "exp", "log", "log1p", "sqrt", "Abs", "Max", "Min",
+                     "sign", "floor", "ceiling", "erf", "erfc", "wright_omega",
+                     "carnahan_starling_y", "softplus", "sigmoid"}
 
 # C++ keywords
 CPP_KEYWORDS = {

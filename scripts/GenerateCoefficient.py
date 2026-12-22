@@ -8,6 +8,8 @@ import os
 import re
 import sympy as sp
 
+from CoefficientReport import (SPECIAL_FUNCTIONS, SPECIAL_USER_FUNCTIONS,
+                               carnahan_starling_y, sigmoid, softplus, wright_omega)
 from VariationalForm import DEFAULT_REGULARIZATION
 
 import hashlib
@@ -33,14 +35,22 @@ RANGE_PATTERN = re.compile(r'^([a-zA-Z_]\w*)\((\d+)\.\.(\d+)\)$')
 SDOT_PATTERN = re.compile(r"(?:([-+]?\d*\.?\d+)\s*\*\s*)?sdot\((\w+)\((\d+)\.\.(\d+)\)\)")
 DOT_PATTERN = re.compile(r"dot\(\s*(\w+)\s*,\s*(\w+)\s*\)")
 
+def to_ccode(expr):
+    return sp.ccode(expr, user_functions=SPECIAL_USER_FUNCTIONS)
+
+
+def to_cxxcode(expr):
+    return sp.cxxcode(expr, user_functions=SPECIAL_USER_FUNCTIONS)
+
+
 def print_hessian(f, hessian, n):
     for i in range(n):
         for j in range(n):
-            f.write(f"    hessian[{i*n + j}] = this->prefactor_ * ({sp.cxxcode(hessian[i,j])});\n")
+            f.write(f"    hessian[{i*n + j}] = this->prefactor_ * ({to_cxxcode(hessian[i,j])});\n")
             
 def print_gradient(f, gradient, n):
     for k in range(n):
-        f.write(f"    gradient[{k}] = this->prefactor_ * ({sp.cxxcode(gradient[k])});\n")
+        f.write(f"    gradient[{k}] = this->prefactor_ * ({to_cxxcode(gradient[k])});\n")
 
 def get_coordinates(coordinate_names: str) -> List[str]:
     """
@@ -262,7 +272,8 @@ def sp_from_expr_with_sum(expression: str, local_dict, nb_var_expanded: int):
         local_dict[v] = sp.IndexedBase(v)
     
     expr_tmp = sp.sympify(expression, locals=local_dict, rational=True)
-    expr_tmp = sp.sympify(str(expr_tmp.doit()).replace('[', '').replace(']', ''), rational=True)
+    expr_tmp = sp.sympify(str(expr_tmp.doit()).replace('[', '').replace(']', ''),
+                          locals=SPECIAL_FUNCTIONS, rational=True)
     
     return expr_tmp
 
@@ -381,25 +392,65 @@ def condition_to_cpp(item):
     return f"{left} && {right}"
 
 
+def _write_cse_assignments(f, entries, indent):
+    """
+    Write entries [(target_lhs, expr), ...] using SymPy CSE so expensive special functions
+    (wright_omega, carnahan_starling_y) are evaluated once per point per output block.
+    """
+    nonzero = [(lhs, expr) for lhs, expr in entries if sp.S(expr) != 0]
+    temporaries, reduced = sp.cse([expr for _, expr in nonzero],
+                                  symbols=sp.numbered_symbols("cse_"))
+    for symbol, temp_expr in temporaries:
+        f.write(f"{indent}const double {symbol} = {to_ccode(temp_expr)};\n")
+    values = dict(zip([lhs for lhs, _ in nonzero], reduced))
+    for lhs, _ in entries:
+        if lhs in values:
+            f.write(f"{indent}{lhs} = prefactor_ * ({to_ccode(values[lhs])});\n")
+        else:
+            f.write(f"{indent}{lhs} = 0.0;\n")
+
+
 def write_eval_expressions(f, expr, gradient, hessian, n, indent):
     """
     Write F, its gradient and its Hessian (each one only if requested by a non-null pointer).
     The Hessian is symmetric: its lower part is copied from its upper part.
+    When an expression contains wright_omega or carnahan_starling_y, common subexpressions are
+    factored out inside each non-null output block so the root-finder runs once per block.
     """
+    use_cse = (expr.has(wright_omega, carnahan_starling_y, softplus, sigmoid)
+               or any(g.has(wright_omega, carnahan_starling_y, softplus, sigmoid)
+                      for g in gradient)
+               or any(hessian[i, j].has(wright_omega, carnahan_starling_y, softplus, sigmoid)
+                      for i in range(n) for j in range(i, n)))
     f.write(f"{indent}if (F != nullptr) {{\n")
-    f.write(f"{indent}  *F = prefactor_ * ({sp.ccode(expr)});\n")
+    if use_cse:
+        _write_cse_assignments(f, [("*F", expr)], f"{indent}  ")
+    else:
+        f.write(f"{indent}  *F = prefactor_ * ({to_ccode(expr)});\n")
     f.write(f"{indent}}}\n")
     f.write(f"{indent}if (gradient != nullptr) {{\n")
-    for k in range(n):
-        f.write(f"{indent}  gradient[{k}] = prefactor_ * ({sp.ccode(gradient[k])});\n")
+    if use_cse:
+        _write_cse_assignments(f, [(f"gradient[{k}]", gradient[k]) for k in range(n)],
+                               f"{indent}  ")
+    else:
+        for k in range(n):
+            f.write(f"{indent}  gradient[{k}] = prefactor_ * ({to_ccode(gradient[k])});\n")
     f.write(f"{indent}}}\n")
     f.write(f"{indent}if (hessian != nullptr) {{\n")
-    for i in range(n):
-        for j in range(n):
-            if j < i:
+    if use_cse:
+        upper = [(f"hessian[{i*n + j}]", hessian[i, j])
+                 for i in range(n) for j in range(i, n)]
+        _write_cse_assignments(f, upper, f"{indent}  ")
+        for i in range(n):
+            for j in range(i):
                 f.write(f"{indent}  hessian[{i*n + j}] = hessian[{j*n + i}];\n")
-            else:
-                f.write(f"{indent}  hessian[{i*n + j}] = prefactor_ * ({sp.ccode(hessian[i, j])});\n")
+    else:
+        for i in range(n):
+            for j in range(n):
+                if j < i:
+                    f.write(f"{indent}  hessian[{i*n + j}] = hessian[{j*n + i}];\n")
+                else:
+                    f.write(f"{indent}  hessian[{i*n + j}] = prefactor_ * ({to_ccode(hessian[i, j])});\n")
     f.write(f"{indent}}}\n")
 
 
@@ -537,6 +588,7 @@ def prepare_output_file(output_file, is_gradient_coefficient):
 #include "Options/PhysicalPropertiesOptions.hpp"\n  
 #include "Coefficients/FunctionCoefficient.hpp"\n  
 #include "Coefficients/EvalAtPoints.hpp"\n
+#include "Coefficients/SpecialFunctions.hpp"\n
 #include "mfem.hpp"  // NOLINT [no include the directory when naming mfem include file]\n
 
 #pragma once\n
@@ -717,11 +769,11 @@ def write_class_with_expressions(cpp_file, class_name, list_expr, list_gradient,
 
                 f.write(f" *  {if_cond} ({cond_str})\n")
                 f.write(f" *  {{\n")
-                f.write(f" *       F = {sp.cxxcode(expr)}\n")
+                f.write(f" *       F = {to_cxxcode(expr)}\n")
                 f.write(f" *  }}\n")
             f.write(f" *  else\n")
             f.write(f" *  {{\n")
-            f.write(f" *       F = {sp.cxxcode(default_expr)}\n")
+            f.write(f" *       F = {to_cxxcode(default_expr)}\n")
             f.write(f" *  }}\n")  
         
         f.write(f" * @return std::function<double(const std::span<const double>&,const std::span<const double>&, const std::span<const double>&, const unsigned int dimension)>\n")
@@ -772,35 +824,35 @@ def write_class_with_expressions(cpp_file, class_name, list_expr, list_gradient,
                     if list_expr[i][2] is not None and list_expr[i][4] is not None:
                         f.write(f"  {if_cond}(({list_expr[i][2]}<={list_expr[i][1]}) && ({list_expr[i][1]}<={list_expr[i][4]}))  \n")
                         f.write("{ \n")
-                        f.write(f"    F = {sp.cxxcode(expr)};\n")
+                        f.write(f"    F = {to_cxxcode(expr)};\n")
                         f.write("} \n")
                     # ===============
                     # < && >
                     if list_expr[i][3] is not None and list_expr[i][5] is not None:
                         f.write(f"   {if_cond}(({list_expr[i][3]}<{list_expr[i][1]}) && ({list_expr[i][1]}<{list_expr[i][5]}))  \n")
                         f.write("{ \n")
-                        f.write(f"    F = {sp.cxxcode(expr)};\n")
+                        f.write(f"    F = {to_cxxcode(expr)};\n")
                         f.write("} \n")
                     # ===============
                     # <= && >
                     if list_expr[i][2] is not None and list_expr[i][5] is not None:
                         f.write(f"   {if_cond}(({list_expr[i][2]}<={list_expr[i][1]}) && ({list_expr[i][1]}<{list_expr[i][5]}))  \n")
                         f.write("{ \n")
-                        f.write(f"    F = {sp.cxxcode(expr)};\n")
+                        f.write(f"    F = {to_cxxcode(expr)};\n")
                         f.write("} \n")
                     # ===============
                     # < && >=
                     if list_expr[i][3] is not None and list_expr[i][4] is not None:
                         f.write(f"   {if_cond}(({list_expr[i][3]}<{list_expr[i][1]}) && ({list_expr[i][1]}<={list_expr[i][4]}))  \n")
                         f.write("{ \n")
-                        f.write(f"    F = {sp.cxxcode(expr)};\n")
+                        f.write(f"    F = {to_cxxcode(expr)};\n")
                         f.write("} \n")
                 f.write(f" else \n")
                 f.write("{ \n")
-                f.write(f"    F = {sp.cxxcode(expr_0)};\n")
+                f.write(f"    F = {to_cxxcode(expr_0)};\n")
                 f.write("} \n")
             else:
-                f.write(f" double   F = {sp.cxxcode(expr_0)};\n")
+                f.write(f" double   F = {to_cxxcode(expr_0)};\n")
 
                 
         else:        
@@ -1103,7 +1155,7 @@ def generate_class_with_functions(list_expr_str1, var_names, explicit_var_names,
     for expr_str1 in list_expr_str1:
         
         expr_str = expand_sdot(expr_str1[0])
-        locals_dict={}
+        locals_dict = dict(SPECIAL_FUNCTIONS)
         
         # Check if the expression is of type gradient 
         has_dot = bool(re.search(r"\bdot\s*\(", expr_str))
@@ -1223,11 +1275,11 @@ def write_variational_block(f, pointer: str, entries, copies, indent: str):
     temporaries, reduced = sp.cse([expr for _, expr in nonzero],
                                   symbols=sp.numbered_symbols(TEMPORARY_PREFIX))
     for symbol, expr in temporaries:
-        f.write(f"{indent}  const double {symbol} = {sp.ccode(expr)};\n")
+        f.write(f"{indent}  const double {symbol} = {to_ccode(expr)};\n")
     values = dict(zip([index for index, _ in nonzero], reduced))
     for index, _ in entries:
         if index in values:
-            f.write(f"{indent}  out.{pointer}[{index}] = prefactor_ * ({sp.ccode(values[index])});\n")
+            f.write(f"{indent}  out.{pointer}[{index}] = prefactor_ * ({to_ccode(values[index])});\n")
         else:
             f.write(f"{indent}  out.{pointer}[{index}] = 0.0;\n")
     for dst, src in copies:
