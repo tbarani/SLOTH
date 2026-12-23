@@ -1,7 +1,7 @@
 /**
  * @file main.cpp
  * @author Tommaso Barani (tommaso.barani@cea.fr)
- * @brief Phase 2 integration test: FEM phase-field bubble with Kelly AMR and adaptive dt coupled
+ * @brief Integration test: FEM phase-field bubble with Kelly AMR and adaptive dt coupled
  *        to FFTMechanicsProblem inside one Coupling with vtk_unified=true
  * @version 0.1
  * @date 2026-12-23
@@ -24,105 +24,38 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  *
  */
-#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <string>
 #include <tuple>
 #include <vector>
 
+#include "./PoromechBubbleCoefficients.hpp"
 #include "Sloth/sloth.hpp"
 #include "Sloth/tests.hpp"
 
-namespace {
-
-/// Smooth phase-field interpolation h(phi) = 3 phi^2 - 2 phi^3 clamped to [0, 1].
-inline double interp_h(double phi) {
-  const double p = std::clamp(phi, 0.0, 1.0);
-  return p * p * (3.0 - 2.0 * p);
-}
-
-class PhaseModulusCoeff final : public FunctionCoefficient {
- public:
-  PhaseModulusCoeff(double solid_val, double bubble_val) : vs_(solid_val), vb_(bubble_val) {}
-
- protected:
-  std::function<double(const std::span<const double>&, const std::span<const double>&,
-                       const std::span<const double>&, const unsigned int)>
-  F() override {
-    return [this](const std::span<const double>&, const std::span<const double>&,
-                  const std::span<const double>& aux, const unsigned int) -> double {
-      const double phi = aux.empty() ? 0.0 : aux[0];
-      return vs_ + (vb_ - vs_) * interp_h(phi);
-    };
-  }
-  std::function<std::vector<double>(const std::span<const double>&, const std::span<const double>&,
-                                    const std::span<const double>&, const unsigned int)>
-  GradientF() override {
-    return [](const std::span<const double>&, const std::span<const double>&,
-              const std::span<const double>&, const unsigned int) {
-      return std::vector<double>{};
-    };
-  }
-  std::function<std::vector<double>(const std::span<const double>&, const std::span<const double>&,
-                                    const std::span<const double>&, const unsigned int)>
-  HessianF() override {
-    return [](const std::span<const double>&, const std::span<const double>&,
-              const std::span<const double>&, const unsigned int) {
-      return std::vector<double>{};
-    };
-  }
-
- private:
-  double vs_;
-  double vb_;
-};
-
-class BubblePressureCoeff final : public FunctionCoefficient {
- public:
-  explicit BubblePressureCoeff(double p_bubble) : p_(p_bubble) {}
-
- protected:
-  std::function<double(const std::span<const double>&, const std::span<const double>&,
-                       const std::span<const double>&, const unsigned int)>
-  F() override {
-    return [this](const std::span<const double>&, const std::span<const double>&,
-                  const std::span<const double>& aux, const unsigned int) -> double {
-      const double phi = aux.empty() ? 0.0 : aux[0];
-      return p_ * interp_h(phi);
-    };
-  }
-  std::function<std::vector<double>(const std::span<const double>&, const std::span<const double>&,
-                                    const std::span<const double>&, const unsigned int)>
-  GradientF() override {
-    return [](const std::span<const double>&, const std::span<const double>&,
-              const std::span<const double>&, const unsigned int) {
-      return std::vector<double>{};
-    };
-  }
-  std::function<std::vector<double>(const std::span<const double>&, const std::span<const double>&,
-                                    const std::span<const double>&, const unsigned int)>
-  HessianF() override {
-    return [](const std::span<const double>&, const std::span<const double>&,
-              const std::span<const double>&, const unsigned int) {
-      return std::vector<double>{};
-    };
-  }
-
- private:
-  double p_;
-};
-
-}  // namespace
-
+///---------------
+/// Main program
+///---------------
 int main(int argc, char* argv[]) {
+  //---------------------------------------
+  // Initialize MPI, HYPRE and FFT runtime
+  //---------------------------------------
   Sloth::Init(argc, argv);
+  //---------------------------------------
+  // Profiling start
   Profiling::getInstance().enable();
+  //---------------------------------------
   Sloth::FFT::RuntimeGuard fft_guard;
 
   using namespace Sloth2D;
   bool ok = true;
   {
+    // ###########################################
+    // ###########################################
+    //         Spatial Discretization           //
+    // ###########################################
+    // ###########################################
     constexpr int nx = 8;
     constexpr int ny = 8;
     constexpr double lx = 1.0;
@@ -135,6 +68,11 @@ int main(int argc, char* argv[]) {
     auto bcs_phi = BCS(&spatial, bdr);
     auto bcs_mech = bcs_phi;
 
+    // ###########################################
+    // ###########################################
+    //            Physical models               //
+    // ###########################################
+    // ###########################################
     // Circular bubble centered at (0.5, 0.5) of radius 0.22.
     auto ic = AnalyticalFunctions<DIM>(AnalyticalFunctionsType::HyperbolicTangent, 0.5, 0.5,
                                        1.0, 1.0, 0.06, 0.22);
@@ -153,7 +91,12 @@ int main(int argc, char* argv[]) {
     Coefficient c_mob(Glossary::Mobility, mob);
     Coefficients pf_coefs(c_dw, c_cap, c_mob, c_grad);
 
-    auto p_pst = Parameters(Parameter("main_folder_path", std::string("Saves_poromech_amr")),
+    // ###########################################
+    // ###########################################
+    //      Post-processing                     //
+    // ###########################################
+    // ###########################################
+    auto p_pst = Parameters(Parameter("main_folder_path", std::string("Saves")),
                             Parameter("calculation_path", std::string("Coupled")),
                             Parameter("frequency", 1), Parameter("level_of_detail", 1));
     auto pst_pf = PST(&spatial, p_pst);
@@ -180,16 +123,16 @@ int main(int argc, char* argv[]) {
     amr.SetCriteria(&estimator, amr_params);
     pb_pf.set_amr(&amr);
 
-    // Coupled FFTMechanicsProblem sharing the same ParMesh (non-aligned after AMR!).
+    // Coupled FFTMechanicsProblem sharing the same ParMesh (non-aligned after AMR).
     VAR v_sh(&spatial, bcs_mech, "sigma_h", Glossary::Pressure, 1, 0.0);
     v_sh.set_additional_information("sigma_h");
     VAR v_psi(&spatial, bcs_mech, "psi_plus", Glossary::ElasticEnergyDensity, 1, 0.0);
     v_psi.set_additional_information("psi_plus");
     auto mech_vars = VARS(v_sh, v_psi);
 
-    Coefficient c_lam(Glossary::LameFirstParameter, Scheme::Explicit, PhaseModulusCoeff(4.0, 2.0));
-    Coefficient c_mu(Glossary::ShearModulus, Scheme::Explicit, PhaseModulusCoeff(2.0, 1.0));
-    Coefficient c_p(Glossary::Pressure, Scheme::Explicit, BubblePressureCoeff(0.8));
+    Coefficient c_lam(Glossary::LameFirstParameter, Scheme::Explicit, BubbleLambda());
+    Coefficient c_mu(Glossary::ShearModulus, Scheme::Explicit, BubbleMu());
+    Coefficient c_p(Glossary::Pressure, Scheme::Explicit, BubblePressure());
     Coefficients mech_coefs(c_lam, c_mu, c_p);
 
     auto mech_params = Parameters(Parameter("dim", 2), Parameter("nx", 16), Parameter("ny", 16),
@@ -202,6 +145,12 @@ int main(int argc, char* argv[]) {
                              phi_vars);
 
     auto cc = Coupling("PoromechBubbleAMR", pb_pf, pb_mech);
+
+    // ###########################################
+    // ###########################################
+    //            Time-integration              //
+    // ###########################################
+    // ###########################################
     auto time_params = Parameters(Parameter("initial_time", 0.0), Parameter("final_time", 3.0e-3),
                                   Parameter("time_step", 1.0e-3),
                                   Parameter("adaptive_time_step", true),
@@ -233,6 +182,13 @@ int main(int argc, char* argv[]) {
          std::isfinite(psi_min) && (psi_min >= -1.0e-15);
   }
 
+  //---------------------------------------
+  // Profiling stop
+  //---------------------------------------
+  Profiling::getInstance().print();
+  //---------------------------------------
+  // Finalize FFT runtime and MPI
+  //---------------------------------------
   Sloth::FFT::finalize_runtime();
   MPI_Finalize();
   return ok ? 0 : 1;

@@ -37,7 +37,7 @@
 #include "mfem.hpp"  // NOLINT [no include the directory when naming mfem include file]
 
 namespace Sloth::FFT {
-namespace {
+namespace elastic_law_detail {
 
 constexpr int kStrainComponents = 6;
 
@@ -66,6 +66,9 @@ void eval_coeff_on_slab(Coefficient& coef, const StructuredGridSpec& spec, doubl
                         std::vector<double>& out) {
   const std::size_t npts = spec.local_size();
   out.resize(npts);
+  if (npts == 0) {
+    return;
+  }
   coef.set_time(time);
   coef.set_time_step(dt);
 
@@ -79,9 +82,12 @@ void eval_coeff_on_slab(Coefficient& coef, const StructuredGridSpec& spec, doubl
   const int lnx = spec.local_nx();
   const int lny = spec.local_ny();
   const int lnz = spec.local_nz();
+  const int nb_var = coef.batch_nb_variables();
 
   // Fast batch path for generated JSON coefficients
-  if (coef.batch_nb_variables() == 0) {
+  if (nb_var > 0 && !coef.is_variational()) {
+    mfem::Vector vals(static_cast<int>(npts) * nb_var);
+    vals = 0.0;
     mfem::Vector empty;
     mfem::Vector aux_buf(static_cast<int>(npts) * naux);
     mfem::Vector coords(static_cast<int>(npts) * spec.dim);
@@ -105,7 +111,7 @@ void eval_coeff_on_slab(Coefficient& coef, const StructuredGridSpec& spec, doubl
       }
     }
 
-    if (coef.eval_batch(static_cast<int>(npts), empty, empty, aux_buf, coords, &F, nullptr,
+    if (coef.eval_batch(static_cast<int>(npts), vals, empty, aux_buf, coords, &F, nullptr,
                         nullptr)) {
       std::copy_n(F.GetData(), npts, out.data());
       return;
@@ -114,7 +120,7 @@ void eval_coeff_on_slab(Coefficient& coef, const StructuredGridSpec& spec, doubl
 
   // General fallback using pointwise compute()
   std::vector<double> aux_pt(static_cast<std::size_t>(naux), 0.0);
-  std::vector<double> empty_pt;
+  std::vector<double> zero_pt(static_cast<std::size_t>(std::max(1, nb_var)), 0.0);
   std::array<double, 3> x_pt{0.0, 0.0, 0.0};
   const bool needs_coords = coef.uses_coordinates();
   for (int k = 0; k < lnz; ++k) {
@@ -131,13 +137,13 @@ void eval_coeff_on_slab(Coefficient& coef, const StructuredGridSpec& spec, doubl
           x_pt = spec.voxel_center(gi, gj, gk);
           coef.set_coordinates(std::span<const double>(x_pt.data(), spec.dim));
         }
-        out[q] = coef.compute(std::span<const double>(empty_pt), std::span<const double>(aux_pt));
+        out[q] = coef.compute(std::span<const double>(zero_pt), std::span<const double>(aux_pt));
       }
     }
   }
 }
 
-}  // namespace
+}  // namespace elastic_law_detail
 
 IsotropicLinearElasticLaw::IsotropicLinearElasticLaw(StructuredGridSpec spec, Coefficients coeffs)
     : spec_(std::move(spec)), coeffs_(std::move(coeffs)) {
@@ -176,25 +182,25 @@ void IsotropicLinearElasticLaw::update_properties(
     Coefficient& c = coeffs_[i];
     const auto t = c.get_type();
     if (t == GlossaryType::LameFirstParameter) {
-      eval_coeff_on_slab(c, spec_, time, dt, aux_slabs, lambda_);
+      elastic_law_detail::eval_coeff_on_slab(c, spec_, time, dt, aux_slabs, lambda_);
     } else if (t == GlossaryType::ShearModulus) {
-      eval_coeff_on_slab(c, spec_, time, dt, aux_slabs, mu_);
+      elastic_law_detail::eval_coeff_on_slab(c, spec_, time, dt, aux_slabs, mu_);
     } else if (t == GlossaryType::Pressure) {
-      eval_coeff_on_slab(c, spec_, time, dt, aux_slabs, iso_prestress_);
+      elastic_law_detail::eval_coeff_on_slab(c, spec_, time, dt, aux_slabs, iso_prestress_);
       has_iso_prestress_ = true;
     } else if (t == GlossaryType::Custom) {
       const std::string& cname = c.get_custom_name();
-      const int ps_idx = prestress_component_index(cname);
+      const int ps_idx = elastic_law_detail::prestress_component_index(cname);
       if (ps_idx >= 0) {
-        eval_coeff_on_slab(c, spec_, time, dt, aux_slabs,
-                           prestress_[static_cast<std::size_t>(ps_idx)]);
+        elastic_law_detail::eval_coeff_on_slab(c, spec_, time, dt, aux_slabs,
+                                               prestress_[static_cast<std::size_t>(ps_idx)]);
         has_prestress_ = true;
         continue;
       }
-      const int es_idx = eigenstrain_component_index(cname);
+      const int es_idx = elastic_law_detail::eigenstrain_component_index(cname);
       if (es_idx >= 0) {
-        eval_coeff_on_slab(c, spec_, time, dt, aux_slabs,
-                           eigenstrain_[static_cast<std::size_t>(es_idx)]);
+        elastic_law_detail::eval_coeff_on_slab(c, spec_, time, dt, aux_slabs,
+                                               eigenstrain_[static_cast<std::size_t>(es_idx)]);
         has_eigenstrain_ = true;
       }
     }
@@ -239,10 +245,10 @@ void IsotropicLinearElasticLaw::update_properties(
 ReferenceModuli IsotropicLinearElasticLaw::reference_moduli() const { return ref_moduli_; }
 
 void IsotropicLinearElasticLaw::compute_stress(
-    const std::array<std::span<const double>, kStrainComponents>& strain,
-    const std::array<std::span<double>, kStrainComponents>& stress) {
+    const std::array<std::span<const double>, elastic_law_detail::kStrainComponents>& strain,
+    const std::array<std::span<double>, elastic_law_detail::kStrainComponents>& stress) {
   const std::size_t n = spec_.local_size();
-  for (int c = 0; c < kStrainComponents; ++c) {
+  for (int c = 0; c < elastic_law_detail::kStrainComponents; ++c) {
     const auto idx = static_cast<std::size_t>(c);
     if (strain[idx].size() != n || stress[idx].size() != n) {
       throw std::invalid_argument(

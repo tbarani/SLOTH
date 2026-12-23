@@ -40,7 +40,7 @@
 #include "FFT/AlouetteThermalBackend.hpp"
 #endif
 
-namespace sloth_fft_therm_detail {
+namespace Sloth::FFT::thermal_problem_detail {
 
 inline Sloth::FFT::ThermalSolveOptions read_solve_options(const Parameters& params) {
   Sloth::FFT::ThermalSolveOptions opts;
@@ -96,7 +96,7 @@ inline std::unique_ptr<Sloth::FFT::ThermalCellEngine> default_engine_factory(
 #endif
 }
 
-}  // namespace sloth_fft_therm_detail
+}  // namespace Sloth::FFT::thermal_problem_detail
 
 template <class VAR, class PST>
 struct FFTThermalProblem<VAR, PST>::Impl {
@@ -112,7 +112,7 @@ struct FFTThermalProblem<VAR, PST>::Impl {
 
   Impl(const Parameters& p, const std::vector<Coefficients>& c, EngineFactory f)
       : params(p), coeffs(c), factory(std::move(f)) {
-    solve_opts = sloth_fft_therm_detail::read_solve_options(params);
+    solve_opts = Sloth::FFT::thermal_problem_detail::read_solve_options(params);
   }
 };
 
@@ -123,7 +123,7 @@ FFTThermalProblem<VAR, PST>::FFTThermalProblem(const std::string& name, const Pa
                                                const std::vector<Coefficients>& coeffs, PST& pst,
                                                Args&&... auxvariables)
     : ProblemBase<VAR, PST>(name, variables, coeffs, pst, std::forward<Args>(auxvariables)...),
-      impl_(std::make_shared<Impl>(params, coeffs, sloth_fft_therm_detail::default_engine_factory)) {}
+      impl_(std::make_shared<Impl>(params, coeffs, Sloth::FFT::thermal_problem_detail::default_engine_factory)) {}
 
 template <class VAR, class PST>
 template <PbVar<VAR>... Args>
@@ -132,7 +132,7 @@ FFTThermalProblem<VAR, PST>::FFTThermalProblem(const std::string& name, const Pa
                                                const std::vector<Coefficients>& coeffs,
                                                Args&&... auxvariables)
     : ProblemBase<VAR, PST>(name, variables, coeffs, std::forward<Args>(auxvariables)...),
-      impl_(std::make_shared<Impl>(params, coeffs, sloth_fft_therm_detail::default_engine_factory)) {}
+      impl_(std::make_shared<Impl>(params, coeffs, Sloth::FFT::thermal_problem_detail::default_engine_factory)) {}
 
 template <class VAR, class PST>
 template <PbVar<VAR>... Args>

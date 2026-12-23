@@ -36,7 +36,7 @@
 #include "FFT/StructuredGridSpec.hpp"
 #include "mfem.hpp"
 
-namespace {
+namespace Sloth::FFT::test_transfer {
 
 Sloth::FFT::StructuredGridSpec make_slab_spec(MPI_Comm comm, int dim, int nx, int ny, int nz,
                                               double lx, double ly, double lz) {
@@ -85,7 +85,11 @@ double trig_3d(const mfem::Vector& x) {
                    std::sin(two_pi * x(2) / 1.5);
 }
 
-}  // namespace
+}  // namespace Sloth::FFT::test_transfer
+
+using Sloth::FFT::test_transfer::make_slab_spec;
+using Sloth::FFT::test_transfer::trig_2d;
+using Sloth::FFT::test_transfer::trig_3d;
 
 TEST_CASE("MeshGridTransfer: 2D aligned Cartesian fast path", "[FFT][Transfer]") {
   MPI_Comm comm = MPI_COMM_WORLD;

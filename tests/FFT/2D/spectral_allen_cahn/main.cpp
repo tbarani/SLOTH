@@ -1,7 +1,7 @@
 /**
  * @file main.cpp
  * @author Tommaso Barani (tommaso.barani@cea.fr)
- * @brief Phase 3 integration test: SpectralProblem (Allen-Cahn) vs SLOTH FEM Allen-Cahn
+ * @brief Integration test: SpectralProblem (Allen-Cahn) vs SLOTH FEM Allen-Cahn
  *        (monotone Parseval Lyapunov decay, L2 agreement, np=1 vs np=4)
  * @version 0.1
  * @date 2026-12-23
@@ -24,74 +24,78 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  *
  */
-#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <numbers>
 #include <sstream>
 #include <string>
 #include <tuple>
 #include <vector>
 
+#include "./SpectralAllenCahnCoefficients.hpp"
 #include "Sloth/sloth.hpp"
 #include "Sloth/tests.hpp"
 
-namespace {
-
-/// Read (time, lyapunov) columns from SLOTH time_specialized.csv.
-std::vector<double> read_csv_column(const std::string& path, const std::string& header_match) {
-  std::vector<double> values;
-  std::ifstream in(path);
-  if (!in) return values;
-  std::string line;
-  if (!std::getline(in, line)) return values;
-  int col = -1;
-  {
-    std::stringstream ss(line);
-    std::string tok;
-    int idx = 0;
-    while (std::getline(ss, tok, ',')) {
-      if (tok.find(header_match) != std::string::npos) {
-        col = idx;
-        break;
-      }
-      ++idx;
-    }
-  }
-  if (col < 0) return values;
-  while (std::getline(in, line)) {
-    if (line.empty()) continue;
-    std::stringstream ss(line);
-    std::string tok;
-    int idx = 0;
-    while (std::getline(ss, tok, ',')) {
-      if (idx == col) {
-        values.push_back(std::stod(tok));
-        break;
-      }
-      ++idx;
-    }
-  }
-  return values;
-}
-
-double cosine_ic(const mfem::Vector& x) {
-  constexpr double two_pi = 2.0 * std::numbers::pi;
-  return 0.5 + 0.25 * std::cos(two_pi * x(0)) * std::cos(two_pi * x(1));
-}
-
-}  // namespace
-
+///---------------
+/// Main program
+///---------------
 int main(int argc, char* argv[]) {
+  //---------------------------------------
+  // Initialize MPI, HYPRE and FFT runtime
+  //---------------------------------------
   Sloth::Init(argc, argv);
+  //---------------------------------------
+  // Profiling start
   Profiling::getInstance().enable();
+  //---------------------------------------
   Sloth::FFT::RuntimeGuard fft_guard;
+
+  auto read_csv_column = [](const std::string& path,
+                            const std::string& header_match) -> std::vector<double> {
+    std::vector<double> values;
+    std::ifstream in(path);
+    if (!in) return values;
+    std::string line;
+    if (!std::getline(in, line)) return values;
+    int col = -1;
+    {
+      std::stringstream ss(line);
+      std::string tok;
+      int idx = 0;
+      while (std::getline(ss, tok, ',')) {
+        if (tok.find(header_match) != std::string::npos) {
+          col = idx;
+          break;
+        }
+        ++idx;
+      }
+    }
+    if (col < 0) return values;
+    while (std::getline(in, line)) {
+      if (line.empty()) continue;
+      std::stringstream ss(line);
+      std::string tok;
+      int idx = 0;
+      while (std::getline(ss, tok, ',')) {
+        if (idx == col) {
+          values.push_back(std::stod(tok));
+          break;
+        }
+        ++idx;
+      }
+    }
+    return values;
+  };
 
   using namespace Sloth2D;
   bool ok = true;
   {
+    // ###########################################
+    // ###########################################
+    //         Spatial Discretization           //
+    // ###########################################
+    // ###########################################
     constexpr int nx = 32;
     constexpr int ny = 32;
     constexpr double lx = 1.0;
@@ -109,16 +113,14 @@ int main(int argc, char* argv[]) {
                 Boundary("upper", 2, "Neumann"), Boundary("left", 3, "Neumann")};
     auto bcs = BCS(&spatial, bdr);
 
-    mfem::FunctionCoefficient ic_fc(cosine_ic);
-
+    // ###########################################
+    // ###########################################
+    //            Physical models               //
+    // ###########################################
+    // ###########################################
     // --- Spectral Allen-Cahn ---
-    VAR v_fft(&spatial, bcs, "phi_fft", Glossary::PhaseField, 1, 0.5);
-    mfem::ParGridFunction gf_ic(v_fft.get_fespace());
-    gf_ic.ProjectCoefficient(ic_fc);
-    mfem::Vector ic_tdof(v_fft.get_fespace()->GetTrueVSize());
-    gf_ic.GetTrueDofs(ic_tdof);
-    v_fft.get_ref_gf().SetFromTrueDofs(ic_tdof);
-    v_fft.update(ic_tdof);
+    VAR v_fft(&spatial, bcs, "phi_fft", Glossary::PhaseField, 1,
+              Coefficient(Glossary::Default, Scheme::Implicit, InitialPhase()));
     auto vars_fft = VARS(v_fft);
 
     Coefficient c_dw(Glossary::FreeEnergy, Scheme::Explicit, W(omega));
@@ -126,13 +128,18 @@ int main(int argc, char* argv[]) {
     Coefficient c_mob(Glossary::Mobility, mob);
     Coefficients coefs_fft(c_dw, c_cap, c_mob);
 
-    const std::string csv_dir = "Saves_spectral_ac/FFT";
+    // ###########################################
+    // ###########################################
+    //      Post-processing                     //
+    // ###########################################
+    // ###########################################
+    const std::string csv_dir = "Saves/FFT";
     if (mfem::Mpi::Root()) {
       std::error_code ec;
       std::filesystem::remove(csv_dir + "/time_specialized.csv", ec);
     }
     MPI_Barrier(MPI_COMM_WORLD);
-    auto p_pst_fft = Parameters(Parameter("main_folder_path", std::string("Saves_spectral_ac")),
+    auto p_pst_fft = Parameters(Parameter("main_folder_path", std::string("Saves")),
                                 Parameter("calculation_path", std::string("FFT")),
                                 Parameter("frequency", 1), Parameter("level_of_detail", 1),
                                 Parameter("enable_save_specialized_at_iter", true));
@@ -146,6 +153,12 @@ int main(int argc, char* argv[]) {
                                   Parameter("dealias", true), Parameter("r2c", true));
     PB_SPECTRAL pb_fft("SpectralAC", spec_params, vars_fft, {coefs_fft}, pst_fft);
     auto cc_fft = Coupling("SpectralACCoupling", pb_fft);
+
+    // ###########################################
+    // ###########################################
+    //            Time-integration              //
+    // ###########################################
+    // ###########################################
     auto tparams = Parameters(Parameter("initial_time", 0.0), Parameter("final_time", t_final),
                               Parameter("time_step", dt),
                               Parameter("adaptive_time_step", true),
@@ -155,14 +168,13 @@ int main(int argc, char* argv[]) {
     td_fft.solve();
 
     // --- Reference SLOTH FEM Allen-Cahn (cosine mode: Neumann == periodic) ---
-    VAR v_fem(&spatial, bcs, "phi_fem", Glossary::PhaseField, 1, 0.5);
-    v_fem.get_ref_gf().SetFromTrueDofs(ic_tdof);
-    v_fem.update(ic_tdof);
+    VAR v_fem(&spatial, bcs, "phi_fem", Glossary::PhaseField, 1,
+              Coefficient(Glossary::Default, Scheme::Implicit, InitialPhase()));
     auto vars_fem = VARS(v_fem);
 
     Coefficient c_grad(Glossary::GradEnergy, Scheme::Implicit, GradientEnergy(kappa));
     Coefficients coefs_fem(c_dw, c_cap, c_mob, c_grad);
-    auto p_pst_fem = Parameters(Parameter("main_folder_path", std::string("Saves_spectral_ac")),
+    auto p_pst_fem = Parameters(Parameter("main_folder_path", std::string("Saves")),
                                 Parameter("calculation_path", std::string("FEM")),
                                 Parameter("frequency", 1), Parameter("level_of_detail", 1),
                                 Parameter("enable_compute_energies", false));
@@ -219,6 +231,13 @@ int main(int argc, char* argv[]) {
          std::isfinite(pb_fft.last_diagnostics().lyapunov);
   }
 
+  //---------------------------------------
+  // Profiling stop
+  //---------------------------------------
+  Profiling::getInstance().print();
+  //---------------------------------------
+  // Finalize FFT runtime and MPI
+  //---------------------------------------
   Sloth::FFT::finalize_runtime();
   MPI_Finalize();
   return ok ? 0 : 1;

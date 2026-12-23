@@ -1,7 +1,7 @@
 /**
  * @file main.cpp
  * @author Tommaso Barani (tommaso.barani@cea.fr)
- * @brief Phase 3 integration test: SpectralProblem (Cahn-Hilliard) in 2D and 3D verifying
+ * @brief Integration test: SpectralProblem (Cahn-Hilliard) in 2D and 3D verifying
  *        machine-precision mass conservation, monotone Lyapunov decay, and np=1 vs np=4
  * @version 0.1
  * @date 2026-12-23
@@ -29,70 +29,65 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <numbers>
 #include <sstream>
 #include <string>
 #include <tuple>
 #include <vector>
 
+#include "./SpectralCahnHilliardCoefficients.hpp"
 #include "Sloth/sloth.hpp"
 #include "Sloth/tests.hpp"
 
-namespace {
-
-std::vector<double> read_csv_column(const std::string& path, const std::string& header_match) {
-  std::vector<double> values;
-  std::ifstream in(path);
-  if (!in) return values;
-  std::string line;
-  if (!std::getline(in, line)) return values;
-  int col = -1;
-  {
-    std::stringstream ss(line);
-    std::string tok;
-    int idx = 0;
-    while (std::getline(ss, tok, ',')) {
-      if (tok.find(header_match) != std::string::npos) {
-        col = idx;
-        break;
-      }
-      ++idx;
-    }
-  }
-  if (col < 0) return values;
-  while (std::getline(in, line)) {
-    if (line.empty()) continue;
-    std::stringstream ss(line);
-    std::string tok;
-    int idx = 0;
-    while (std::getline(ss, tok, ',')) {
-      if (idx == col) {
-        values.push_back(std::stod(tok));
-        break;
-      }
-      ++idx;
-    }
-  }
-  return values;
-}
-
-double ic_2d(const mfem::Vector& x) {
-  constexpr double two_pi = 2.0 * std::numbers::pi;
-  return 0.5 + 0.15 * std::cos(two_pi * x(0)) * std::cos(two_pi * x(1));
-}
-
-double ic_3d(const mfem::Vector& x) {
-  constexpr double two_pi = 2.0 * std::numbers::pi;
-  return 0.5 + 0.12 * std::cos(two_pi * x(0)) * std::cos(two_pi * x(1)) *
-                   std::cos(two_pi * x(2));
-}
-
-}  // namespace
-
+///---------------
+/// Main program
+///---------------
 int main(int argc, char* argv[]) {
+  //---------------------------------------
+  // Initialize MPI, HYPRE and FFT runtime
+  //---------------------------------------
   Sloth::Init(argc, argv);
+  //---------------------------------------
+  // Profiling start
   Profiling::getInstance().enable();
+  //---------------------------------------
   Sloth::FFT::RuntimeGuard fft_guard;
+
+  auto read_csv_column = [](const std::string& path,
+                            const std::string& header_match) -> std::vector<double> {
+    std::vector<double> values;
+    std::ifstream in(path);
+    if (!in) return values;
+    std::string line;
+    if (!std::getline(in, line)) return values;
+    int col = -1;
+    {
+      std::stringstream ss(line);
+      std::string tok;
+      int idx = 0;
+      while (std::getline(ss, tok, ',')) {
+        if (tok.find(header_match) != std::string::npos) {
+          col = idx;
+          break;
+        }
+        ++idx;
+      }
+    }
+    if (col < 0) return values;
+    while (std::getline(in, line)) {
+      if (line.empty()) continue;
+      std::stringstream ss(line);
+      std::string tok;
+      int idx = 0;
+      while (std::getline(ss, tok, ',')) {
+        if (idx == col) {
+          values.push_back(std::stod(tok));
+          break;
+        }
+        ++idx;
+      }
+    }
+    return values;
+  };
 
   bool ok = true;
   {
@@ -100,6 +95,9 @@ int main(int argc, char* argv[]) {
     // 2D Periodic Cahn-Hilliard (32x32)
     // -------------------------------------------------------------------------
     using namespace Sloth2D;
+    // ###########################################
+    //         Spatial Discretization           //
+    // ###########################################
     constexpr int nx = 32;
     constexpr int ny = 32;
     constexpr double lx = 1.0;
@@ -113,14 +111,11 @@ int main(int argc, char* argv[]) {
                 Boundary("upper", 2, "Neumann"), Boundary("left", 3, "Neumann")};
     auto bcs = BCS(&spatial, bdr);
 
-    mfem::FunctionCoefficient ic_fc(ic_2d);
-    VAR v_c(&spatial, bcs, "c", Glossary::Concentration, 1, 0.5);
-    mfem::ParGridFunction gf_ic(v_c.get_fespace());
-    gf_ic.ProjectCoefficient(ic_fc);
-    mfem::Vector ic_tdof(v_c.get_fespace()->GetTrueVSize());
-    gf_ic.GetTrueDofs(ic_tdof);
-    v_c.get_ref_gf().SetFromTrueDofs(ic_tdof);
-    v_c.update(ic_tdof);
+    // ###########################################
+    //            Physical models               //
+    // ###########################################
+    VAR v_c(&spatial, bcs, "c", Glossary::Concentration, 1,
+            Coefficient(Glossary::Default, Scheme::Implicit, InitialConcentration2D()));
     auto vars = VARS(v_c);
 
     Coefficient c_dw(Glossary::FreeEnergy, Scheme::Explicit, W(omega));
@@ -128,13 +123,16 @@ int main(int argc, char* argv[]) {
     Coefficient c_mob(Glossary::Mobility, mob);
     Coefficients coefs(c_dw, c_cap, c_mob);
 
-    const std::string csv_dir = "Saves_spectral_ch/CH2D";
+    // ###########################################
+    //      Post-processing                     //
+    // ###########################################
+    const std::string csv_dir = "Saves/CH2D";
     if (mfem::Mpi::Root()) {
       std::error_code ec;
       std::filesystem::remove(csv_dir + "/time_specialized.csv", ec);
     }
     MPI_Barrier(MPI_COMM_WORLD);
-    auto p_pst = Parameters(Parameter("main_folder_path", std::string("Saves_spectral_ch")),
+    auto p_pst = Parameters(Parameter("main_folder_path", std::string("Saves")),
                             Parameter("calculation_path", std::string("CH2D")),
                             Parameter("frequency", 1), Parameter("level_of_detail", 1),
                             Parameter("enable_save_specialized_at_iter", true));
@@ -148,6 +146,10 @@ int main(int argc, char* argv[]) {
                                   Parameter("dealias", true), Parameter("r2c", true));
     PB_SPECTRAL pb("SpectralCH2D", spec_params, vars, {coefs}, pst);
     auto cc = Coupling("SpectralCH2DCoupling", pb);
+
+    // ###########################################
+    //            Time-integration              //
+    // ###########################################
     auto tparams = Parameters(Parameter("initial_time", 0.0), Parameter("final_time", 1.0e-2),
                               Parameter("time_step", 1.0e-3));
     TimeDiscretization td(tparams, cc);
@@ -182,6 +184,9 @@ int main(int argc, char* argv[]) {
     // 3D Periodic Cahn-Hilliard (8x8x8)
     // -------------------------------------------------------------------------
     using namespace Sloth3D;
+    // ###########################################
+    //         Spatial Discretization           //
+    // ###########################################
     constexpr int nx = 8;
     constexpr int ny = 8;
     constexpr int nz = 8;
@@ -198,14 +203,11 @@ int main(int argc, char* argv[]) {
                 Boundary("b4", 4, "Neumann"), Boundary("b5", 5, "Neumann")};
     auto bcs = BCS(&spatial, bdr);
 
-    mfem::FunctionCoefficient ic_fc(ic_3d);
-    VAR v_c(&spatial, bcs, "c3d", Glossary::Concentration, 1, 0.5);
-    mfem::ParGridFunction gf_ic(v_c.get_fespace());
-    gf_ic.ProjectCoefficient(ic_fc);
-    mfem::Vector ic_tdof(v_c.get_fespace()->GetTrueVSize());
-    gf_ic.GetTrueDofs(ic_tdof);
-    v_c.get_ref_gf().SetFromTrueDofs(ic_tdof);
-    v_c.update(ic_tdof);
+    // ###########################################
+    //            Physical models               //
+    // ###########################################
+    VAR v_c(&spatial, bcs, "c3d", Glossary::Concentration, 1,
+            Coefficient(Glossary::Default, Scheme::Implicit, InitialConcentration3D()));
     auto vars = VARS(v_c);
 
     Coefficient c_dw(Glossary::FreeEnergy, Scheme::Explicit, W(omega));
@@ -213,13 +215,16 @@ int main(int argc, char* argv[]) {
     Coefficient c_mob(Glossary::Mobility, mob);
     Coefficients coefs(c_dw, c_cap, c_mob);
 
-    const std::string csv_dir = "Saves_spectral_ch/CH3D";
+    // ###########################################
+    //      Post-processing                     //
+    // ###########################################
+    const std::string csv_dir = "Saves/CH3D";
     if (mfem::Mpi::Root()) {
       std::error_code ec;
       std::filesystem::remove(csv_dir + "/time_specialized.csv", ec);
     }
     MPI_Barrier(MPI_COMM_WORLD);
-    auto p_pst = Parameters(Parameter("main_folder_path", std::string("Saves_spectral_ch")),
+    auto p_pst = Parameters(Parameter("main_folder_path", std::string("Saves")),
                             Parameter("calculation_path", std::string("CH3D")),
                             Parameter("frequency", 1), Parameter("level_of_detail", 1),
                             Parameter("enable_save_specialized_at_iter", true));
@@ -234,6 +239,10 @@ int main(int argc, char* argv[]) {
                                   Parameter("dealias", true), Parameter("r2c", true));
     PB_SPECTRAL pb("SpectralCH3D", spec_params, vars, {coefs}, pst);
     auto cc = Coupling("SpectralCH3DCoupling", pb);
+
+    // ###########################################
+    //            Time-integration              //
+    // ###########################################
     auto tparams = Parameters(Parameter("initial_time", 0.0), Parameter("final_time", 5.0e-3),
                               Parameter("time_step", 1.0e-3));
     TimeDiscretization td(tparams, cc);
@@ -263,6 +272,13 @@ int main(int argc, char* argv[]) {
     ok = ok && (ch3d_ok == 1);
   }
 
+  //---------------------------------------
+  // Profiling stop
+  //---------------------------------------
+  Profiling::getInstance().print();
+  //---------------------------------------
+  // Finalize FFT runtime and MPI
+  //---------------------------------------
   Sloth::FFT::finalize_runtime();
   MPI_Finalize();
   return ok ? 0 : 1;

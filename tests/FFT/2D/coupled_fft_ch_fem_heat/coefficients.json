@@ -1,0 +1,19 @@
+[
+    {
+        "expression": "k0 + dk * c",
+        "variables": "T",
+        "auxiliary_variables": "c",
+        "bounds": {"c": [0.0, 1.0]},
+        "constants": "(k0:1.0),(dk:4.0)",
+        "class_name": "PhaseConductivity",
+        "outputfile": "CoupledFFTHeatCoefficients"
+    },
+    {
+        "expression": "c0 + amp * cos(2 * pi * x) * cos(2 * pi * y)",
+        "variables": "c",
+        "coordinates": "x,y",
+        "constants": "(c0:0.5),(amp:0.15)",
+        "class_name": "InitialConcentration",
+        "outputfile": "CoupledFFTHeatCoefficients"
+    }
+]

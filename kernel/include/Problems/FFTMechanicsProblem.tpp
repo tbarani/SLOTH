@@ -44,7 +44,7 @@
 #include "FFT/AlouetteMechanicsBackend.hpp"
 #endif
 
-namespace sloth_fft_mech_detail {
+namespace Sloth::FFT::mechanics_problem_detail {
 
 inline double positive_part(double x) noexcept { return (x > 0.0) ? x : 0.0; }
 
@@ -123,9 +123,13 @@ inline void eval_energy_lame_slabs(const Coefficients& coeffs, const Sloth::FFT:
   const std::size_t n = spec.local_size();
   lambda_out.assign(n, 0.0);
   mu_out.assign(n, 0.0);
+  if (n == 0) {
+    return;
+  }
   const int naux = static_cast<int>(aux_slabs.size());
-  std::vector<double> aux_pt(static_cast<std::size_t>(naux), 0.0);
-  std::vector<double> empty;
+  const int lnx = spec.local_nx();
+  const int lny = spec.local_ny();
+  const int lnz = spec.local_nz();
 
   for (std::size_t ci = 0; ci < coeffs.size(); ++ci) {
     Coefficient c = coeffs[ci];
@@ -136,11 +140,17 @@ inline void eval_energy_lame_slabs(const Coefficients& coeffs, const Sloth::FFT:
     c.set_time_step(dt);
     if (c.is_scalar()) {
       std::fill(dst.begin(), dst.end(), c.compute());
-    } else {
-      const bool needs_coords = c.uses_coordinates();
-      const int lnx = spec.local_nx();
-      const int lny = spec.local_ny();
-      const int lnz = spec.local_nz();
+      continue;
+    }
+
+    const int nb_var = c.batch_nb_variables();
+    if (nb_var > 0 && !c.is_variational()) {
+      mfem::Vector vals(static_cast<int>(n) * nb_var);
+      vals = 0.0;
+      mfem::Vector empty;
+      mfem::Vector aux_buf(static_cast<int>(n) * naux);
+      mfem::Vector coords(static_cast<int>(n) * spec.dim);
+      mfem::Vector F(static_cast<int>(n));
       for (int k = 0; k < lnz; ++k) {
         const int gk = spec.local_low[2] + k;
         for (int j = 0; j < lny; ++j) {
@@ -149,14 +159,39 @@ inline void eval_energy_lame_slabs(const Coefficients& coeffs, const Sloth::FFT:
             const int gi = spec.local_low[0] + i;
             const std::size_t q = spec.local_index(i, j, k);
             for (int a = 0; a < naux; ++a) {
-              aux_pt[static_cast<std::size_t>(a)] = aux_slabs[static_cast<std::size_t>(a)][q];
+              aux_buf(static_cast<int>(q) * naux + a) = aux_slabs[static_cast<std::size_t>(a)][q];
             }
-            if (needs_coords) {
-              const auto vc = spec.voxel_center(gi, gj, gk);
-              c.set_coordinates(std::span<const double>(vc.data(), spec.dim));
+            const auto vc = spec.voxel_center(gi, gj, gk);
+            for (int d = 0; d < spec.dim; ++d) {
+              coords(static_cast<int>(q) * spec.dim + d) = vc[static_cast<std::size_t>(d)];
             }
-            dst[q] = c.compute(std::span<const double>(empty), std::span<const double>(aux_pt));
           }
+        }
+      }
+      if (c.eval_batch(static_cast<int>(n), vals, empty, aux_buf, coords, &F, nullptr, nullptr)) {
+        std::copy_n(F.GetData(), n, dst.data());
+        continue;
+      }
+    }
+
+    std::vector<double> aux_pt(static_cast<std::size_t>(naux), 0.0);
+    std::vector<double> zero_pt(static_cast<std::size_t>(std::max(1, nb_var)), 0.0);
+    const bool needs_coords = c.uses_coordinates();
+    for (int k = 0; k < lnz; ++k) {
+      const int gk = spec.local_low[2] + k;
+      for (int j = 0; j < lny; ++j) {
+        const int gj = spec.local_low[1] + j;
+        for (int i = 0; i < lnx; ++i) {
+          const int gi = spec.local_low[0] + i;
+          const std::size_t q = spec.local_index(i, j, k);
+          for (int a = 0; a < naux; ++a) {
+            aux_pt[static_cast<std::size_t>(a)] = aux_slabs[static_cast<std::size_t>(a)][q];
+          }
+          if (needs_coords) {
+            const auto vc = spec.voxel_center(gi, gj, gk);
+            c.set_coordinates(std::span<const double>(vc.data(), spec.dim));
+          }
+          dst[q] = c.compute(std::span<const double>(zero_pt), std::span<const double>(aux_pt));
         }
       }
     }
@@ -227,7 +262,7 @@ inline std::unique_ptr<Sloth::FFT::MechanicsCellEngine> default_engine_factory(
 #endif
 }
 
-}  // namespace sloth_fft_mech_detail
+}  // namespace Sloth::FFT::mechanics_problem_detail
 
 template <class VAR, class PST>
 struct FFTMechanicsProblem<VAR, PST>::Impl {
@@ -253,7 +288,7 @@ struct FFTMechanicsProblem<VAR, PST>::Impl {
   Impl(const Parameters& p, const std::vector<Coefficients>& c, EngineFactory f,
        LocalLawFactory law_f = {})
       : params(p), coeffs(c), factory(std::move(f)), local_law_factory(std::move(law_f)) {
-    solve_opts = sloth_fft_mech_detail::read_solve_options(params);
+    solve_opts = Sloth::FFT::mechanics_problem_detail::read_solve_options(params);
     solve_stride = std::max(1, params.template get_param_value_or_default<int>("solve_stride", 1));
     aux_change_tol = params.template get_param_value_or_default<double>("aux_change_tol", 0.0);
     const std::string split =
@@ -327,7 +362,7 @@ void FFTMechanicsProblem<VAR, PST>::initialize(const double&, const double) {
   if (impl_->factory) {
     impl_->engine = impl_->factory(comm, impl_->params, impl_->coeffs);
   } else {
-    impl_->engine = sloth_fft_mech_detail::default_engine_factory(
+    impl_->engine = Sloth::FFT::mechanics_problem_detail::default_engine_factory(
         comm, impl_->params, impl_->coeffs, impl_->local_law_factory);
   }
   const auto& spec = impl_->engine->grid_spec();
@@ -415,7 +450,7 @@ void FFTMechanicsProblem<VAR, PST>::do_time_step(
     std::span<const double> src_slab;
 
     bool is_stress = false;
-    const int tfel_idx = sloth_fft_mech_detail::tfel_index_for_tag(tag, is_stress);
+    const int tfel_idx = Sloth::FFT::mechanics_problem_detail::tfel_index_for_tag(tag, is_stress);
     if (tfel_idx >= 0) {
       src_slab = is_stress ? impl_->engine->stress_slab(tfel_idx)
                            : impl_->engine->strain_slab(tfel_idx);
@@ -444,11 +479,11 @@ void FFTMechanicsProblem<VAR, PST>::do_time_step(
               "': spectral elastic energy split requires undegraded LameFirstParameter and "
               "ShearModulus coefficients.");
         }
-        sloth_fft_mech_detail::eval_energy_lame_slabs(
+        Sloth::FFT::mechanics_problem_detail::eval_energy_lame_slabs(
             impl_->coeffs[energy_coeff_idx], spec, current_time + current_time_step,
             current_time_step, aux_views, impl_->energy_lambda, impl_->energy_mu);
       }
-      sloth_fft_mech_detail::compute_elastic_energy_slab(
+      Sloth::FFT::mechanics_problem_detail::compute_elastic_energy_slab(
           *impl_->engine, spec.dim, use_split, impl_->energy_lambda, impl_->energy_mu,
           impl_->scratch_out);
       src_slab = impl_->scratch_out;

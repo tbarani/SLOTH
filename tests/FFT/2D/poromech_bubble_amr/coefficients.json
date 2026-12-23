@@ -1,0 +1,29 @@
+[
+    {
+        "expression": "vs + (vb - vs) * phi**2 * (3 - 2*phi)",
+        "variables": "s",
+        "auxiliary_variables": "phi",
+        "bounds": {"phi": [0.0, 1.0]},
+        "constants": "(vs:4.0),(vb:2.0)",
+        "class_name": "BubbleLambda",
+        "outputfile": "PoromechBubbleCoefficients"
+    },
+    {
+        "expression": "vs + (vb - vs) * phi**2 * (3 - 2*phi)",
+        "variables": "s",
+        "auxiliary_variables": "phi",
+        "bounds": {"phi": [0.0, 1.0]},
+        "constants": "(vs:2.0),(vb:1.0)",
+        "class_name": "BubbleMu",
+        "outputfile": "PoromechBubbleCoefficients"
+    },
+    {
+        "expression": "p0 * phi**2 * (3 - 2*phi)",
+        "variables": "s",
+        "auxiliary_variables": "phi",
+        "bounds": {"phi": [0.0, 1.0]},
+        "constants": "(p0:0.8)",
+        "class_name": "BubblePressure",
+        "outputfile": "PoromechBubbleCoefficients"
+    }
+]

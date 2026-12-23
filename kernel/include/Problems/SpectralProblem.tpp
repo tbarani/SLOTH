@@ -41,7 +41,7 @@
 #include "FFT/AlouetteSpectralBackend.hpp"
 #endif
 
-namespace sloth_spectral_detail {
+namespace Sloth::FFT::spectral_problem_detail {
 
 inline std::unique_ptr<Sloth::FFT::SpectralPdeEngine> default_engine_factory(
     MPI_Comm comm, const Parameters& params, const std::vector<Coefficients>& coeffs,
@@ -98,7 +98,7 @@ inline std::unique_ptr<Sloth::FFT::SpectralPdeEngine> default_engine_factory(
 #endif
 }
 
-}  // namespace sloth_spectral_detail
+}  // namespace Sloth::FFT::spectral_problem_detail
 
 template <class VAR, class PST>
 struct SpectralProblem<VAR, PST>::Impl {
@@ -127,7 +127,7 @@ SpectralProblem<VAR, PST>::SpectralProblem(const std::string& name, const Parame
                                            const std::vector<Coefficients>& coeffs, PST& pst,
                                            Args&&... auxvariables)
     : ProblemBase<VAR, PST>(name, variables, coeffs, pst, std::forward<Args>(auxvariables)...),
-      impl_(std::make_shared<Impl>(params, coeffs, sloth_spectral_detail::default_engine_factory)) {}
+      impl_(std::make_shared<Impl>(params, coeffs, Sloth::FFT::spectral_problem_detail::default_engine_factory)) {}
 
 template <class VAR, class PST>
 template <PbVar<VAR>... Args>
@@ -136,7 +136,7 @@ SpectralProblem<VAR, PST>::SpectralProblem(const std::string& name, const Parame
                                            const std::vector<Coefficients>& coeffs,
                                            Args&&... auxvariables)
     : ProblemBase<VAR, PST>(name, variables, coeffs, std::forward<Args>(auxvariables)...),
-      impl_(std::make_shared<Impl>(params, coeffs, sloth_spectral_detail::default_engine_factory)) {}
+      impl_(std::make_shared<Impl>(params, coeffs, Sloth::FFT::spectral_problem_detail::default_engine_factory)) {}
 
 template <class VAR, class PST>
 template <PbVar<VAR>... Args>
@@ -147,7 +147,7 @@ SpectralProblem<VAR, PST>::SpectralProblem(const std::string& name, const Parame
                                            Args&&... auxvariables)
     : ProblemBase<VAR, PST>(name, variables, coeffs, convergence, pst,
                             std::forward<Args>(auxvariables)...),
-      impl_(std::make_shared<Impl>(params, coeffs, sloth_spectral_detail::default_engine_factory)) {}
+      impl_(std::make_shared<Impl>(params, coeffs, Sloth::FFT::spectral_problem_detail::default_engine_factory)) {}
 
 template <class VAR, class PST>
 template <PbVar<VAR>... Args>

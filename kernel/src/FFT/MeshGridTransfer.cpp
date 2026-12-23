@@ -36,7 +36,7 @@
 #include <vector>
 
 namespace Sloth::FFT {
-namespace {
+namespace transfer_detail {
 
 inline int wrap_index(int i, int n) noexcept {
   int r = i % n;
@@ -115,7 +115,7 @@ struct FftToFemTerm {
   double weight{0.0};
 };
 
-}  // namespace
+}  // namespace transfer_detail
 
 struct MeshGridTransfer::Impl {
   MPI_Comm comm{MPI_COMM_WORLD};
@@ -124,7 +124,7 @@ struct MeshGridTransfer::Impl {
   StructuredGridSpec spec;
   FemToFftMode fem_to_fft_mode{FemToFftMode::VoxelCenterSample};
   FftToFemMode fft_to_fem_mode{FftToFemMode::NodalInterpolate};
-  PencilBoxes boxes;
+  transfer_detail::PencilBoxes boxes;
 
   mfem::ParFiniteElementSpace* fes{nullptr};
   long last_fes_sequence{-1};  // NOLINT(runtime/int)
@@ -135,17 +135,17 @@ struct MeshGridTransfer::Impl {
   mfem::IntegrationPoint aligned_center_ip;
 
   // General MPI_Alltoallv plan (FEM -> FFT)
-  AlltoallvPlan f2f_plan;
-  std::vector<FemSampleEntry> f2f_samples;     // size = f2f_plan.total_send (in send order)
+  transfer_detail::AlltoallvPlan f2f_plan;
+  std::vector<transfer_detail::FemSampleEntry> f2f_samples;     // size = f2f_plan.total_send (in send order)
   std::vector<int> f2f_recv_local_voxel;       // size = f2f_plan.total_recv
   std::vector<double> f2f_recv_weight;         // size = f2f_plan.total_recv
   std::vector<double> f2f_inv_weight_sum;      // size = spec.local_size()
 
   // FFT -> FEM plan (gather requested voxel values from owning FFT ranks)
   // Direction: FFT owner sends requested values -> FEM rank receives them
-  AlltoallvPlan g2f_plan;                      // send = FFT owner -> FEM, recv = FEM <- FFT owner
+  transfer_detail::AlltoallvPlan g2f_plan;                      // send = FFT owner -> FEM, recv = FEM <- FFT owner
   std::vector<int> g2f_send_local_voxel;       // size = g2f_plan.total_send
-  std::vector<FftToFemTerm> g2f_terms;         // interpolation terms on FEM rank
+  std::vector<transfer_detail::FftToFemTerm> g2f_terms;         // interpolation terms on FEM rank
   std::vector<int> local_dof_list;             // unique local DOFs visited (NodalInterpolate)
 
   // Scratch buffers
@@ -236,7 +236,7 @@ struct MeshGridTransfer::Impl {
         (dim == 2) ? (inv_nsub * inv_nsub) : (inv_nsub * inv_nsub * inv_nsub);
 
     // Collect outbound samples grouped by owning FFT rank
-    std::vector<std::vector<FemSampleEntry>> out_entries(static_cast<std::size_t>(nprocs));
+    std::vector<std::vector<transfer_detail::FemSampleEntry>> out_entries(static_cast<std::size_t>(nprocs));
     std::vector<std::vector<int>> out_lvoxel(static_cast<std::size_t>(nprocs));
     std::vector<std::vector<double>> out_weight(static_cast<std::size_t>(nprocs));
     // Track global sub-point owner to avoid double-counting points sitting on a shared face
@@ -287,12 +287,12 @@ struct MeshGridTransfer::Impl {
       inv_tr.SetTransformation(el_tr);
 
       for (int kk = k0; kk <= k1; ++kk) {
-        const int gk = (dim == 3) ? wrap_index(kk, spec.nz) : 0;
+        const int gk = (dim == 3) ? transfer_detail::wrap_index(kk, spec.nz) : 0;
         const int nsz = (dim == 3) ? nsub_axis : 1;
         for (int jj = j0; jj <= j1; ++jj) {
-          const int gj = wrap_index(jj, spec.ny);
+          const int gj = transfer_detail::wrap_index(jj, spec.ny);
           for (int ii = i0; ii <= i1; ++ii) {
-            const int gi = wrap_index(ii, spec.nx);
+            const int gi = transfer_detail::wrap_index(ii, spec.nx);
             const int owner = boxes.owner_of(gi, gj, gk);
             if (owner < 0) continue;
             const int lvox = static_cast<int>(boxes.local_index_on(owner, gi, gj, gk));
@@ -313,7 +313,7 @@ struct MeshGridTransfer::Impl {
                   const int res = inv_tr.Transform(pt, ip_ref);
                   if (res == mfem::InverseElementTransformation::Inside) {
                     const auto uowner = static_cast<std::size_t>(owner);
-                    out_entries[uowner].push_back(FemSampleEntry{e, ip_ref, sample_w});
+                    out_entries[uowner].push_back(transfer_detail::FemSampleEntry{e, ip_ref, sample_w});
                     out_lvoxel[uowner].push_back(lvox);
                     out_weight[uowner].push_back(sample_w);
                     const std::int64_t gvox =
@@ -485,10 +485,10 @@ struct MeshGridTransfer::Impl {
     const double dz = spec.dz();
 
     for (std::size_t qp = 0; qp < query_pts.size(); ++qp) {
-      const double px = wrap_coord(query_pts[qp][0], spec.origin[0], spec.lx);
-      const double py = wrap_coord(query_pts[qp][1], spec.origin[1], spec.ly);
+      const double px = transfer_detail::wrap_coord(query_pts[qp][0], spec.origin[0], spec.lx);
+      const double py = transfer_detail::wrap_coord(query_pts[qp][1], spec.origin[1], spec.ly);
       const double pz =
-          (dim == 3) ? wrap_coord(query_pts[qp][2], spec.origin[2], spec.lz) : spec.origin[2];
+          (dim == 3) ? transfer_detail::wrap_coord(query_pts[qp][2], spec.origin[2], spec.lz) : spec.origin[2];
 
       // Continuous voxel-center coordinates: x_i = origin + (i + 0.5) * dx
       const double fx = (px - spec.origin[0]) / dx - 0.5;
@@ -506,15 +506,15 @@ struct MeshGridTransfer::Impl {
       const int nz_s = (dim == 3) ? 2 : 1;
       for (int dk = 0; dk < nz_s; ++dk) {
         const double wk = (dim == 3) ? ((dk == 0) ? (1.0 - tz) : tz) : 1.0;
-        const int gk = (dim == 3) ? wrap_index(k0 + dk, spec.nz) : 0;
+        const int gk = (dim == 3) ? transfer_detail::wrap_index(k0 + dk, spec.nz) : 0;
         for (int dj = 0; dj < 2; ++dj) {
           const double wj = (dj == 0) ? (1.0 - ty) : ty;
-          const int gj = wrap_index(j0 + dj, spec.ny);
+          const int gj = transfer_detail::wrap_index(j0 + dj, spec.ny);
           for (int di = 0; di < 2; ++di) {
             const double wi = (di == 0) ? (1.0 - tx) : tx;
             const double w = wi * wj * wk;
             if (w == 0.0) continue;
-            const int gi = wrap_index(i0 + di, spec.nx);
+            const int gi = transfer_detail::wrap_index(i0 + di, spec.nx);
             const int owner = boxes.owner_of(gi, gj, gk);
             if (owner < 0) {
               throw std::runtime_error("MeshGridTransfer: failed to locate voxel owner.");
@@ -575,7 +575,7 @@ struct MeshGridTransfer::Impl {
     g2f_terms.reserve(raw_terms.size());
     for (const auto& t : raw_terms) {
       const int flat_slot = req_displs[static_cast<std::size_t>(t.owner)] + t.owner_slot;
-      g2f_terms.push_back(FftToFemTerm{t.target_idx, flat_slot, t.weight});
+      g2f_terms.push_back(transfer_detail::FftToFemTerm{t.target_idx, flat_slot, t.weight});
     }
   }
 
@@ -771,4 +771,4 @@ bool MeshGridTransfer::is_aligned_fast_path() const noexcept { return impl_->ali
 
 const StructuredGridSpec& MeshGridTransfer::grid_spec() const noexcept { return impl_->spec; }
 
-}  // namespace Sloth::FFT
+}  // namespace transfer_detail Sloth::FFT

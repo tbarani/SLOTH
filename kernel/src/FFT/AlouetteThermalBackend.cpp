@@ -45,7 +45,7 @@
 #include "mfem.hpp"  // NOLINT [no include the directory when naming mfem include file]
 
 namespace Sloth::FFT {
-namespace {
+namespace thermal_detail {
 
 using alouette::FftKind;
 using alouette::Field;
@@ -69,6 +69,9 @@ void eval_conductivity_on_slab(Coefficient& coef, const StructuredGridSpec& spec
                                double dt, const std::vector<std::span<const double>>& aux_slabs,
                                Field<double>& out) {
   const std::size_t npts = spec.local_size();
+  if (npts == 0) {
+    return;
+  }
   coef.set_time(time);
   coef.set_time_step(dt);
 
@@ -82,8 +85,11 @@ void eval_conductivity_on_slab(Coefficient& coef, const StructuredGridSpec& spec
   const int lnx = spec.local_nx();
   const int lny = spec.local_ny();
   const int lnz = spec.local_nz();
+  const int nb_var = coef.batch_nb_variables();
 
-  if (coef.batch_nb_variables() == 0) {
+  if (nb_var > 0 && !coef.is_variational()) {
+    mfem::Vector vals(static_cast<int>(npts) * nb_var);
+    vals = 0.0;
     mfem::Vector empty;
     mfem::Vector aux_buf(static_cast<int>(npts) * naux);
     mfem::Vector coords(static_cast<int>(npts) * spec.dim);
@@ -105,7 +111,7 @@ void eval_conductivity_on_slab(Coefficient& coef, const StructuredGridSpec& spec
         }
       }
     }
-    if (coef.eval_batch(static_cast<int>(npts), empty, empty, aux_buf, coords, &F, nullptr,
+    if (coef.eval_batch(static_cast<int>(npts), vals, empty, aux_buf, coords, &F, nullptr,
                         nullptr)) {
       std::copy_n(F.GetData(), npts, out.data());
       return;
@@ -113,7 +119,7 @@ void eval_conductivity_on_slab(Coefficient& coef, const StructuredGridSpec& spec
   }
 
   std::vector<double> aux_pt(static_cast<std::size_t>(naux), 0.0);
-  std::vector<double> empty_pt;
+  std::vector<double> zero_pt(static_cast<std::size_t>(std::max(1, nb_var)), 0.0);
   std::array<double, 3> x_pt{0.0, 0.0, 0.0};
   const bool needs_coords = coef.uses_coordinates();
   for (int k = 0; k < lnz; ++k) {
@@ -131,7 +137,7 @@ void eval_conductivity_on_slab(Coefficient& coef, const StructuredGridSpec& spec
           coef.set_coordinates(std::span<const double>(x_pt.data(), spec.dim));
         }
         out.data()[q] =
-            coef.compute(std::span<const double>(empty_pt), std::span<const double>(aux_pt));
+            coef.compute(std::span<const double>(zero_pt), std::span<const double>(aux_pt));
       }
     }
   }
@@ -270,11 +276,11 @@ class AlouetteThermalEngine final : public ThermalCellEngine {
   std::vector<std::vector<double>> flux_cache_;
 };
 
-}  // namespace
+}  // namespace thermal_detail
 
 std::unique_ptr<ThermalCellEngine> make_alouette_thermal_engine(
     MPI_Comm comm, const AlouetteThermalConfig& config) {
-  return std::make_unique<AlouetteThermalEngine>(comm, config);
+  return std::make_unique<thermal_detail::AlouetteThermalEngine>(comm, config);
 }
 
 }  // namespace Sloth::FFT

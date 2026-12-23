@@ -51,7 +51,7 @@
 #include "mfem.hpp"  // NOLINT [no include the directory when naming mfem include file]
 
 namespace Sloth::FFT {
-namespace {
+namespace spectral_detail {
 
 using alouette::ConstFields;
 using alouette::FftKind;
@@ -651,11 +651,11 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
   std::vector<std::vector<double>> saved_fields_;
 };
 
-}  // namespace
+}  // namespace spectral_detail
 
 std::unique_ptr<SpectralPdeEngine> make_alouette_spectral_engine(
     MPI_Comm comm, const AlouetteSpectralConfig& config) {
-  return std::make_unique<AlouetteSpectralEngine>(comm, config);
+  return std::make_unique<spectral_detail::AlouetteSpectralEngine>(comm, config);
 }
 
 }  // namespace Sloth::FFT

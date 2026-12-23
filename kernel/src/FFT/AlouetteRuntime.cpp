@@ -35,7 +35,7 @@
 #include "alouette/core/Runtime.h"
 
 namespace Sloth::FFT {
-namespace {
+namespace runtime_detail {
 int g_guard_depth = 0;
 
 void warn_if_multi_rank_omp() {
@@ -52,7 +52,7 @@ void warn_if_multi_rank_omp() {
         " ranks. Set OMP_NUM_THREADS=1 to avoid OpenMP/Kokkos thread oversubscription.");
   }
 }
-}  // namespace
+}  // namespace runtime_detail
 
 void ensure_runtime_initialized() {
   int mpi_up = 0;
@@ -65,7 +65,7 @@ void ensure_runtime_initialized() {
         "before initializing the Alouette FFT runtime. Call Sloth::Init or mfem::Mpi::Init first.");
   }
   if (!alouette::Runtime::usable()) {
-    warn_if_multi_rank_omp();
+    runtime_detail::warn_if_multi_rank_omp();
     alouette::Runtime::init();
   }
 }
@@ -85,14 +85,14 @@ bool runtime_usable() { return alouette::Runtime::usable(); }
 
 RuntimeGuard::RuntimeGuard() {
   ensure_runtime_initialized();
-  ++g_guard_depth;
+  ++runtime_detail::g_guard_depth;
 }
 
 RuntimeGuard::~RuntimeGuard() {
-  if (g_guard_depth > 0) {
-    --g_guard_depth;
+  if (runtime_detail::g_guard_depth > 0) {
+    --runtime_detail::g_guard_depth;
   }
-  if (g_guard_depth == 0) {
+  if (runtime_detail::g_guard_depth == 0) {
     int mpi_done = 0;
     MPI_Finalized(&mpi_done);
     if (mpi_done == 0) {
@@ -101,4 +101,4 @@ RuntimeGuard::~RuntimeGuard() {
   }
 }
 
-}  // namespace Sloth::FFT
+}  // namespace runtime_detail Sloth::FFT

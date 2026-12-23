@@ -39,7 +39,7 @@
 #include "FFT/StructuredGridSpec.hpp"
 #include "Glossary/Glossary.hpp"
 
-namespace {
+namespace Sloth::FFT::test_local_law {
 
 Sloth::FFT::StructuredGridSpec make_test_spec(int nx = 4, int ny = 2, int nz = 1) {
   Sloth::FFT::StructuredGridSpec s;
@@ -86,7 +86,10 @@ struct TensorBuffers {
   }
 };
 
-}  // namespace
+}  // namespace Sloth::FFT::test_local_law
+
+using Sloth::FFT::test_local_law::make_test_spec;
+using Sloth::FFT::test_local_law::TensorBuffers;
 
 TEST_CASE("IsotropicLinearElasticLaw: pure Hooke's law", "[FFT][LocalLaw]") {
   const auto spec = make_test_spec();

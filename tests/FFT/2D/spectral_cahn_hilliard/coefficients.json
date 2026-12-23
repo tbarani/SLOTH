@@ -1,0 +1,18 @@
+[
+    {
+        "expression": "c0 + amp * cos(2 * pi * x) * cos(2 * pi * y)",
+        "variables": "c",
+        "coordinates": "x,y",
+        "constants": "(c0:0.5),(amp:0.15)",
+        "class_name": "InitialConcentration2D",
+        "outputfile": "SpectralCahnHilliardCoefficients"
+    },
+    {
+        "expression": "c0 + amp * cos(2 * pi * x) * cos(2 * pi * y) * cos(2 * pi * z)",
+        "variables": "c",
+        "coordinates": "x,y,z",
+        "constants": "(c0:0.5),(amp:0.12)",
+        "class_name": "InitialConcentration3D",
+        "outputfile": "SpectralCahnHilliardCoefficients"
+    }
+]

@@ -47,7 +47,7 @@
 #include "alouette/homogenization/mechanics/MechanicsCell.h"
 
 namespace Sloth::FFT {
-namespace {
+namespace mechanics_detail {
 
 using alouette::Field;
 using alouette::FftKind;
@@ -236,11 +236,11 @@ class AlouetteMechanicsEngine final : public MechanicsCellEngine {
   std::vector<std::vector<double>> saved_strain_;
 };
 
-}  // namespace
+}  // namespace mechanics_detail
 
 std::unique_ptr<MechanicsCellEngine> make_alouette_mechanics_engine(
     MPI_Comm comm, const AlouetteMechanicsConfig& config) {
-  return std::make_unique<AlouetteMechanicsEngine>(comm, config);
+  return std::make_unique<mechanics_detail::AlouetteMechanicsEngine>(comm, config);
 }
 
 }  // namespace Sloth::FFT

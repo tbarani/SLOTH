@@ -1,7 +1,7 @@
 /**
  * @file main.cpp
  * @author Tommaso Barani (tommaso.barani@cea.fr)
- * @brief Phase 2 integration test: FFTThermalProblem on a 2D periodic two-layer laminate
+ * @brief Integration test: FFTThermalProblem on a 2D periodic two-layer laminate
  * @version 0.1
  * @date 2026-12-23
  *
@@ -23,62 +23,38 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  *
  */
+#include <algorithm>
 #include <cmath>
 #include <iostream>
-#include <memory>
 #include <string>
 #include <tuple>
 
+#include "./ThermalLaminateCoefficients.hpp"
 #include "Sloth/sloth.hpp"
 #include "Sloth/tests.hpp"
 
-namespace {
-
-/// Two-layer laminate conductivity along x: k1 = 1.0 (x < 0.5), k2 = 9.0 (x >= 0.5).
-/// Exact effective values for f1 = f2 = 0.5:
-///   lambda_perp (xx, Reuss) = 2 / (1/1 + 1/9) = 1.8
-///   lambda_par  (yy, Voigt) = 0.5 * (1 + 9)   = 5.0
-class LaminateConductivity final : public FunctionCoefficient {
- public:
-  bool uses_coordinates() const override { return true; }
-
- protected:
-  std::function<double(const std::span<const double>&, const std::span<const double>&,
-                       const std::span<const double>&, const unsigned int)>
-  F() override {
-    return [this](const std::span<const double>&, const std::span<const double>&,
-                  const std::span<const double>&, const unsigned int) -> double {
-      return (this->coordinates_[0] < 0.5) ? 1.0 : 9.0;
-    };
-  }
-  std::function<std::vector<double>(const std::span<const double>&, const std::span<const double>&,
-                                    const std::span<const double>&, const unsigned int)>
-  GradientF() override {
-    return [](const std::span<const double>&, const std::span<const double>&,
-              const std::span<const double>&, const unsigned int) {
-      return std::vector<double>{};
-    };
-  }
-  std::function<std::vector<double>(const std::span<const double>&, const std::span<const double>&,
-                                    const std::span<const double>&, const unsigned int)>
-  HessianF() override {
-    return [](const std::span<const double>&, const std::span<const double>&,
-              const std::span<const double>&, const unsigned int) {
-      return std::vector<double>{};
-    };
-  }
-};
-
-}  // namespace
-
+///---------------
+/// Main program
+///---------------
 int main(int argc, char* argv[]) {
+  //---------------------------------------
+  // Initialize MPI, HYPRE and FFT runtime
+  //---------------------------------------
   Sloth::Init(argc, argv);
+  //---------------------------------------
+  // Profiling start
   Profiling::getInstance().enable();
+  //---------------------------------------
   Sloth::FFT::RuntimeGuard fft_guard;
 
   using namespace Sloth2D;
   bool ok = true;
   {
+    // ###########################################
+    // ###########################################
+    //         Spatial Discretization           //
+    // ###########################################
+    // ###########################################
     constexpr int nx = 32;
     constexpr int ny = 32;
     constexpr double lx = 1.0;
@@ -89,16 +65,30 @@ int main(int argc, char* argv[]) {
                 Boundary("upper", 2, "Neumann"), Boundary("left", 3, "Neumann")};
     auto bcs = BCS(&spatial, bdr);
 
+    // ###########################################
+    // ###########################################
+    //            Physical models               //
+    // ###########################################
+    // ###########################################
+    // Two-layer laminate conductivity along x (k1 = 1.0 for x < 0.5, k2 = 9.0 for x >= 0.5).
+    // Exact effective values for f1 = f2 = 0.5:
+    //   lambda_perp (xx, Reuss) = 2 / (1/1 + 1/9) = 1.8
+    //   lambda_par  (yy, Voigt) = 0.5 * (1 + 9)   = 5.0
+    Coefficient cond(Glossary::Conductivity, Scheme::Explicit, LaminateConductivity());
+    Coefficients coefs(cond);
+
     VAR v_qx(&spatial, bcs, "flux_x", Glossary::Default, 1, 0.0);
     v_qx.set_additional_information("flux_x");
     VAR v_qy(&spatial, bcs, "flux_y", Glossary::Default, 1, 0.0);
     v_qy.set_additional_information("flux_y");
     auto vars = VARS(v_qx, v_qy);
 
-    Coefficient cond(Glossary::Conductivity, Scheme::Explicit, LaminateConductivity());
-    Coefficients coefs(cond);
-
-    auto p_pst = Parameters(Parameter("main_folder_path", std::string("Saves_thermal_laminate")),
+    // ###########################################
+    // ###########################################
+    //      Post-processing                     //
+    // ###########################################
+    // ###########################################
+    auto p_pst = Parameters(Parameter("main_folder_path", std::string("Saves")),
                             Parameter("calculation_path", std::string("Thermal")),
                             Parameter("frequency", 1), Parameter("level_of_detail", 1));
     auto pst = PST(&spatial, p_pst);
@@ -112,6 +102,11 @@ int main(int argc, char* argv[]) {
     PB_FFT_THERMAL pb("ThermalLaminate", fft_params, vars, {coefs}, pst);
     auto cc = Coupling("ThermalLaminateCoupling", pb);
 
+    // ###########################################
+    // ###########################################
+    //            Time-integration              //
+    // ###########################################
+    // ###########################################
     auto time_params = Parameters(Parameter("initial_time", 0.0), Parameter("final_time", 1.0),
                                   Parameter("time_step", 1.0));
     auto time = TimeDiscretization(time_params, cc);
@@ -144,6 +139,13 @@ int main(int argc, char* argv[]) {
     }
   }
 
+  //---------------------------------------
+  // Profiling stop
+  //---------------------------------------
+  Profiling::getInstance().print();
+  //---------------------------------------
+  // Finalize FFT runtime and MPI
+  //---------------------------------------
   Sloth::FFT::finalize_runtime();
   MPI_Finalize();
   return ok ? 0 : 1;
