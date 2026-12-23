@@ -210,6 +210,17 @@ sloth_add_unit_test(NAME Utils
 sloth_add_unit_test(NAME Variables
                     SOURCES Variables/test_Variable.cpp)
 
+sloth_add_unit_test(NAME FFTTransfer
+                    SOURCES FFT/test_MeshGridTransfer.cpp)
+
+sloth_add_unit_test(NAME FFTLocalLaw
+                    SOURCES FFT/test_MechanicsLocalLaw.cpp)
+
+if(SLOTH_USE_ALOUETTE)
+  sloth_add_unit_test(NAME FFTRuntime
+                      SOURCES FFT/test_FFTRuntime.cpp)
+endif()
+
 # ##############################################################################
 # Coverage: see the target cc of the main CMakeLists.txt (make cc_reset,
 # ctest -L Unit, make cc for the coverage of the unit tests alone).

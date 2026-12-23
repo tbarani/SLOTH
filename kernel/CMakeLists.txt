@@ -9,6 +9,9 @@ endif(SLOTH_USE_SHARED)
 file(GLOB_RECURSE SLOTH_SRC CONFIGURE_DEPENDS
     ${CMAKE_SOURCE_DIR}/kernel/src/*.cpp
 )
+if(NOT SLOTH_USE_ALOUETTE)
+    list(FILTER SLOTH_SRC EXCLUDE REGEX ".*/FFT/Alouette.*\\.cpp$")
+endif()
 
 
 target_sources(Sloth PRIVATE ${SLOTH_SRC})
@@ -108,6 +111,17 @@ if(SLOTH_USE_LIBTORCH)
     
     target_compile_definitions(Sloth PUBLIC SLOTH_USE_LIBTORCH=1)
 endif(SLOTH_USE_LIBTORCH)
+
+# ########################
+# Alouette FFT backend
+# ########################
+if(SLOTH_USE_ALOUETTE)
+    enable_language(C)
+    find_package(Alouette REQUIRED)
+    target_link_libraries(Sloth PUBLIC alouette::core)
+    target_compile_definitions(Sloth PUBLIC SLOTH_USE_ALOUETTE=1)
+    message(STATUS "Sloth built with Alouette FFT backend (alouette::core)")
+endif(SLOTH_USE_ALOUETTE)
 
 # ########################
 # VORO++ API ??

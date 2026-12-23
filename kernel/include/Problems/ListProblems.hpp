@@ -27,6 +27,9 @@
 #pragma once
 
 #include "Problems/Calphad_problem.hpp"
+#include "Problems/FFTMechanicsProblem.hpp"
+#include "Problems/FFTThermalProblem.hpp"
 #include "Problems/MPIProblem.hpp"
 #include "Problems/Problem.hpp"
 #include "Problems/PropertyProblem.hpp"
+#include "Problems/SpectralProblem.hpp"

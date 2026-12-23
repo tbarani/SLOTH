@@ -18,6 +18,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(SLOTH_USE_SHARED   "Build Sloth as a shared library (default: static)" OFF)
 option(SLOTH_USE_VORO     "Enable Voro++ (Voronoi tessellations)" OFF)
 option(SLOTH_USE_LIBTORCH "Enable the LibTorch API" OFF)
+option(SLOTH_USE_ALOUETTE "Enable Alouette FFT backend (links alouette::core)" OFF)
 option(SLOTH_USE_EXTERNAL "Link Sloth with an external library (EXT_LIBDIR, EXT_LIBNAME)" OFF)
 option(MATOOLS_VERBOSITY_LEVEL_1 "MATools profiling: verbosity level 1" OFF)
 # Optimisation for the build machine (Release / RelWithDebInfo / MinSizeRel).

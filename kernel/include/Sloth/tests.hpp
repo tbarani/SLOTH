@@ -129,6 +129,9 @@ struct Test<3> {
   using PB_CALPHAD = Calphad_Problem<CALPHAD, VARS, PST>;                                        \
   template <class PROPERTY>                                                                      \
   using PB_PROPERTY = Property_problem<PROPERTY, VARS, PST>;                                     \
+  using PB_FFT_MECHANICS = FFTMechanicsProblem<VARS, PST>;                                       \
+  using PB_FFT_THERMAL = FFTThermalProblem<VARS, PST>;                                           \
+  using PB_SPECTRAL = SpectralProblem<VARS, PST>;                                                \
   template <class... Args>                                                                       \
   SPAS setSpatialDiscretization(std::size_t N, Args&&... args) {                                 \
     return ::setSpatialDiscretization<FECollection, DIM>(N, false, std::forward<Args>(args)...); \
@@ -163,6 +166,9 @@ struct Test<3> {
   using COMMON_NS::PB_MPI;                           \
   using COMMON_NS::PB_CALPHAD;                       \
   using COMMON_NS::PB_PROPERTY;                      \
+  using COMMON_NS::PB_FFT_MECHANICS;                 \
+  using COMMON_NS::PB_FFT_THERMAL;                   \
+  using COMMON_NS::PB_SPECTRAL;                      \
   using COMMON_NS::setSpatialDiscretization;         \
   using COMMON_NS::setPeriodicSpatialDiscretization; \
   using COMMON_NS::IntegratorList;                   \
