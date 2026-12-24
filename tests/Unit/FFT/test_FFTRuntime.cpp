@@ -60,15 +60,15 @@ TEST_CASE("FFTRuntime: Alouette R2C round-trip under SLOTH MPI", "[FFT][Runtime]
       return reinterpret_cast<void*>(static_cast<std::uintptr_t>(c));
     }
   };
-  auto fft = alouette::make_heffte_backend(alouette::FftKind::R2C, Nx, Ny, Nz,
+  auto fft = alouette::makeHeffteBackend(alouette::FftKind::R2C, Nx, Ny, Nz,
                                            to_opaque(comm));
-  const auto low = fft->inbox_low();
-  const auto high = fft->inbox_high();
+  const auto low = fft->inboxLow();
+  const auto high = fft->inboxHigh();
   const int lnx = high[0] - low[0] + 1;
   const int lny = high[1] - low[1] + 1;
   const int lnz = high[2] - low[2] + 1;
-  const int n_in = fft->size_inbox();
-  const int n_out = fft->size_outbox();
+  const int n_in = fft->sizeInbox();
+  const int n_out = fft->sizeOutbox();
 
   std::vector<double> in(static_cast<std::size_t>(n_in), 0.0);
   std::vector<double> out(static_cast<std::size_t>(n_in), 0.0);

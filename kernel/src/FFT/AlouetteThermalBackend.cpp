@@ -166,7 +166,7 @@ class AlouetteThermalEngine final : public ThermalCellEngine {
     const GreenOperatorKind green = parse_thermal_green_op(config_.green_operator);
 
     {
-      auto probe = alouette::make_heffte_backend(fft_kind, config_.nx, config_.ny,
+      auto probe = alouette::makeHeffteBackend(fft_kind, config_.nx, config_.ny,
                                                  (config_.dim == 2) ? 1 : config_.nz,
                                                  opaque_comm());
       spec_.dim = config_.dim;
@@ -177,8 +177,8 @@ class AlouetteThermalEngine final : public ThermalCellEngine {
       spec_.ly = config_.ly;
       spec_.lz = (config_.dim == 2) ? 1.0 : config_.lz;
       spec_.origin = config_.origin;
-      spec_.local_low = probe->inbox_low();
-      spec_.local_high = probe->inbox_high();
+      spec_.local_low = probe->inboxLow();
+      spec_.local_high = probe->inboxHigh();
     }
 
     lambda_ = std::make_unique<Field<double>>("sloth_lambda", spec_.local_nx(), spec_.local_ny(),
@@ -206,7 +206,7 @@ class AlouetteThermalEngine final : public ThermalCellEngine {
                               *lambda_);
     const double lref =
         config_.lambda_ref.value_or(std::numeric_limits<double>::quiet_NaN());
-    cell_->update_conductivity(*lambda_, lref);
+    cell_->updateConductivity(*lambda_, lref);
   }
 
   ThermalSolveResult solve(const ThermalSolveOptions& opts) override {
@@ -218,7 +218,7 @@ class AlouetteThermalEngine final : public ThermalCellEngine {
       for (int j = 0; j < spec_.dim; ++j) {
         std::array<double, 3> load{0.0, 0.0, 0.0};
         load[static_cast<std::size_t>(j)] = 1.0;
-        cell_->set_applied_gradient(load);
+        cell_->setAppliedGradient(load);
         const bool ok = cell_->solve(opts.max_iter, opts.eta_tol);
         res.converged = res.converged && ok;
         total_iters += cell_->iterations();
@@ -230,15 +230,15 @@ class AlouetteThermalEngine final : public ThermalCellEngine {
       res.iterations = total_iters;
       res.residual = max_res;
       for (int i = 0; i < spec_.dim; ++i) {
-        res.mean_current[static_cast<std::size_t>(i)] = cell_->mean_current(i);
+        res.mean_current[static_cast<std::size_t>(i)] = cell_->meanCurrent(i);
       }
     } else {
-      cell_->set_macro_gradient(opts.macro_gradient, !opts.warm_start);
+      cell_->setMacroGradient(opts.macro_gradient, !opts.warm_start);
       res.converged = cell_->solve(opts.max_iter, opts.eta_tol);
       res.iterations = cell_->iterations();
       res.residual = cell_->residual();
       for (int i = 0; i < spec_.dim; ++i) {
-        res.mean_current[static_cast<std::size_t>(i)] = cell_->mean_current(i);
+        res.mean_current[static_cast<std::size_t>(i)] = cell_->meanCurrent(i);
       }
     }
     for (int a = 0; a < spec_.dim; ++a) {

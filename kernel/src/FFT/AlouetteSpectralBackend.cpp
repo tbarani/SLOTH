@@ -282,17 +282,17 @@ class SlothSpectralModel final : public Model {
 
   void set_solver_grid(const SpectralGrid& grid) { grid_ = grid; }
 
-  int n_nonconserved() const override { return n_nonconserved_; }
-  int n_conserved() const override { return n_conserved_; }
-  bool needs_gradients() const override { return needs_gradients_; }
-  bool has_source() const override { return has_any_source_; }
-  void set_mpi_comm(void* comm) override { mpi_comm_ = comm; }
+  int nNonconserved() const override { return n_nonconserved_; }
+  int nConserved() const override { return n_conserved_; }
+  bool needsGradients() const override { return needs_gradients_; }
+  bool hasSource() const override { return has_any_source_; }
+  void setMpiComm(void* comm) override { mpi_comm_ = comm; }
 
-  bool conserves_mass(int field) const override {
+  bool conservesMass(int field) const override {
     return fields_.at(static_cast<std::size_t>(field)).kind != SpectralPdeKind::AllenCahn;
   }
 
-  bool has_flux(int field) const override {
+  bool hasFlux(int field) const override {
     const auto& fs = fields_.at(static_cast<std::size_t>(field));
     return fs.kind == SpectralPdeKind::Diffusion && fs.variable_diffusivity;
   }
@@ -301,11 +301,11 @@ class SlothSpectralModel final : public Model {
     return fields_.at(static_cast<std::size_t>(field)).stabilization;
   }
 
-  double gradient_coeff(int field) const override {
+  double gradientCoeff(int field) const override {
     return fields_.at(static_cast<std::size_t>(field)).kappa;
   }
 
-  void linear_symbol(int field, const SpectralGrid& grid,
+  void linearSymbol(int field, const SpectralGrid& grid,
                      Field<std::complex<double>>& L) const override {
     const auto& fs = fields_.at(static_cast<std::size_t>(field));
     const int nx = L.extent(0);
@@ -329,7 +329,7 @@ class SlothSpectralModel final : public Model {
     }
   }
 
-  void nonlinear_symbol(int field, const SpectralGrid& grid,
+  void nonlinearSymbol(int field, const SpectralGrid& grid,
                         Field<std::complex<double>>& P) const override {
     const auto& fs = fields_.at(static_cast<std::size_t>(field));
     const int nx = P.extent(0);
@@ -353,7 +353,7 @@ class SlothSpectralModel final : public Model {
     }
   }
 
-  void explicit_rhs(const ConstFields& u, const Fields& N) const override {
+  void explicitRhs(const ConstFields& u, const Fields& N) const override {
     std::string err;
     try {
       const std::size_t nf = fields_.size();
@@ -379,7 +379,7 @@ class SlothSpectralModel final : public Model {
         }
         for (std::size_t q = 0; q < npts; ++q) {
           if (!std::isfinite(out.data()[q])) {
-            err = "SlothSpectralModel: non-finite explicit_rhs value encountered.";
+            err = "SlothSpectralModel: non-finite explicitRhs value encountered.";
             break;
           }
         }
@@ -389,17 +389,17 @@ class SlothSpectralModel final : public Model {
       err = e.what();
     }
     const std::string collective =
-        alouette::core::collective_failure(err.empty(), err, mpi_comm_);
+        alouette::core::collectiveFailure(err.empty(), err, mpi_comm_);
     if (!collective.empty()) {
       throw std::runtime_error(collective);
     }
   }
 
-  void explicit_rhs(const ConstFields& u, const FieldDerivatives&, const Fields& N) const override {
-    explicit_rhs(u, N);
+  void explicitRhs(const ConstFields& u, const FieldDerivatives&, const Fields& N) const override {
+    explicitRhs(u, N);
   }
 
-  void flux_density(const ConstFields& u, const FieldDerivatives& d, Fields& J) const override {
+  void fluxDensity(const ConstFields& u, const FieldDerivatives& d, Fields& J) const override {
     std::string err;
     try {
       const std::size_t nf = fields_.size();
@@ -417,7 +417,7 @@ class SlothSpectralModel final : public Model {
           for (std::size_t q = 0; q < npts; ++q) {
             const double val = (d_buf[q] - fs.d_ref) * grad_ac.data()[q];
             if (!std::isfinite(val)) {
-              err = "SlothSpectralModel: non-finite flux_density value encountered.";
+              err = "SlothSpectralModel: non-finite fluxDensity value encountered.";
               break;
             }
             J_ac.data()[q] = val;
@@ -430,7 +430,7 @@ class SlothSpectralModel final : public Model {
       err = e.what();
     }
     const std::string collective =
-        alouette::core::collective_failure(err.empty(), err, mpi_comm_);
+        alouette::core::collectiveFailure(err.empty(), err, mpi_comm_);
     if (!collective.empty()) {
       throw std::runtime_error(collective);
     }
@@ -467,7 +467,7 @@ class SlothSpectralModel final : public Model {
     }
   }
 
-  void bulk_density(const ConstFields& u, Field<double>& out) const override {
+  void bulkDensity(const ConstFields& u, Field<double>& out) const override {
     const std::size_t npts = out.size();
     std::fill_n(out.data(), npts, 0.0);
     std::vector<double> buf;
@@ -536,16 +536,16 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
 
     if (!config.native_model_name.empty()) {
       if (config.native_model_name == "fission_gas") {
-        model_ = std::make_unique<alouette::FissionGas>(alouette::FissionGas::kim_parameters(
+        model_ = std::make_unique<alouette::FissionGas>(alouette::FissionGas::kimParameters(
             static_cast<std::size_t>(std::max(1, config.native_phases - 1))));
       } else {
-        model_ = alouette::generated::make_model(config.native_model_name);
+        model_ = alouette::generated::makeModel(config.native_model_name);
         if (!model_) {
           throw std::invalid_argument("AlouetteSpectralBackend: unknown native model '" +
                                       config.native_model_name + "'.");
         }
       }
-      model_->set_mpi_comm(opaque_comm);
+      model_->setMpiComm(opaque_comm);
     } else {
       auto adapter = std::make_unique<SlothSpectralModel>(config, opaque_comm);
       sloth_model_ = adapter.get();
@@ -554,7 +554,7 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
 
     solver_ = std::make_unique<StabilizedSemiImplicit>(grid, *model_, config.initial_dt,
                                                        opaque_comm, fft_kind);
-    solver_->set_dealiasing(config.dealias);
+    solver_->setDealiasing(config.dealias);
     if (sloth_model_ != nullptr) {
       sloth_model_->set_solver_grid(solver_->grid());
     }
@@ -573,12 +573,12 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
                         sg.oy0 + solver_->field(0).extent(1) - 1,
                         sg.oz0 + solver_->field(0).extent(2) - 1};
 
-    saved_fields_.assign(static_cast<std::size_t>(solver_->n_fields()),
+    saved_fields_.assign(static_cast<std::size_t>(solver_->nFields()),
                          std::vector<double>(spec_.local_size(), 0.0));
   }
 
   const StructuredGridSpec& grid_spec() const override { return spec_; }
-  int n_fields() const override { return solver_->n_fields(); }
+  int n_fields() const override { return solver_->nFields(); }
 
   std::span<double> mutable_field_slab(int field) override {
     const int mf = (sloth_model_ != nullptr) ? sloth_model_->user_to_model(field) : field;
@@ -598,12 +598,12 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
     }
   }
 
-  void set_time(double t) override { solver_->set_time(t); }
+  void set_time(double t) override { solver_->setTime(t); }
   double time() const override { return solver_->time(); }
 
   void step(double dt, int substeps) override {
-    solver_->set_dt(dt);
-    solver_->set_substeps(std::max(1, substeps));
+    solver_->setDt(dt);
+    solver_->setSubsteps(std::max(1, substeps));
     solver_->step();
   }
 
@@ -611,11 +611,11 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
     SpectralStepDiagnostics d;
     d.time = solver_->time();
     d.finite = true;
-    const int nf = solver_->n_fields();
+    const int nf = solver_->nFields();
     d.masses.resize(static_cast<std::size_t>(nf), 0.0);
     for (int i = 0; i < nf; ++i) {
       const int mf = (sloth_model_ != nullptr) ? sloth_model_->user_to_model(i) : i;
-      const auto sd = solver_->state_diagnostics(mf);
+      const auto sd = solver_->stateDiagnostics(mf);
       d.finite = d.finite && sd.finite;
       d.masses[static_cast<std::size_t>(i)] = sd.mass;
     }
@@ -627,15 +627,15 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
 
   void save_internal_state() override {
     saved_time_ = solver_->time();
-    for (int a = 0; a < solver_->n_fields(); ++a) {
+    for (int a = 0; a < solver_->nFields(); ++a) {
       const auto& f = solver_->field(a);
       std::copy_n(f.data(), f.size(), saved_fields_[static_cast<std::size_t>(a)].data());
     }
   }
 
   void restore_internal_state() override {
-    solver_->set_time(saved_time_);
-    for (int a = 0; a < solver_->n_fields(); ++a) {
+    solver_->setTime(saved_time_);
+    for (int a = 0; a < solver_->nFields(); ++a) {
       auto& f = solver_->field(a);
       std::copy_n(saved_fields_[static_cast<std::size_t>(a)].data(), f.size(), f.data());
     }

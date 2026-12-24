@@ -108,7 +108,7 @@ class AlouetteMechanicsEngine final : public MechanicsCellEngine {
 
     // Query exact heFFTe pencil box via a temporary backend so the local law gets exact spec
     {
-      auto probe = alouette::make_heffte_backend(fft_kind, config_.nx, config_.ny,
+      auto probe = alouette::makeHeffteBackend(fft_kind, config_.nx, config_.ny,
                                                  (config_.dim == 2) ? 1 : config_.nz,
                                                  opaque_comm());
       spec_.dim = config_.dim;
@@ -119,8 +119,8 @@ class AlouetteMechanicsEngine final : public MechanicsCellEngine {
       spec_.ly = config_.ly;
       spec_.lz = (config_.dim == 2) ? 1.0 : config_.lz;
       spec_.origin = config_.origin;
-      spec_.local_low = probe->inbox_low();
-      spec_.local_high = probe->inbox_high();
+      spec_.local_low = probe->inboxLow();
+      spec_.local_high = probe->inboxHigh();
     }
 
     if (config_.local_law_factory) {
@@ -163,20 +163,20 @@ class AlouetteMechanicsEngine final : public MechanicsCellEngine {
     }
     if (std::abs(lref - cell_->lambda0()) > 1.0e-12 * std::max(1.0, cell_->lambda0()) ||
         std::abs(mref - cell_->mu0()) > 1.0e-12 * std::max(1.0, cell_->mu0())) {
-      cell_->set_reference_moduli(lref, mref);
+      cell_->setReferenceModuli(lref, mref);
     }
   }
 
   MechanicsSolveResult solve(const MechanicsSolveOptions& opts) override {
     const bool reset = !(opts.warm_start && has_solved_);
-    cell_->set_macro_strain(opts.macro_strain, reset);
+    cell_->setMacroStrain(opts.macro_strain, reset);
     MechanicsSolveResult res;
     res.converged = cell_->solve(opts.max_iter, opts.eta_tol);
     res.iterations = cell_->iterations();
     res.residual = cell_->residual();
     for (int a = 0; a < kStrainComponents; ++a) {
-      res.mean_stress[static_cast<std::size_t>(a)] = cell_->mean_stress(a);
-      res.mean_strain[static_cast<std::size_t>(a)] = cell_->mean_strain(a);
+      res.mean_stress[static_cast<std::size_t>(a)] = cell_->meanStress(a);
+      res.mean_strain[static_cast<std::size_t>(a)] = cell_->meanStrain(a);
     }
     if (res.converged) {
       has_solved_ = true;
