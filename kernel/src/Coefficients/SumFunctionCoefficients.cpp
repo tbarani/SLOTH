@@ -249,6 +249,12 @@ bool SumCoefficient::uses_coordinates() const {
   return false;
 }
 
+bool SumCoefficient::is_time_independent() const {
+  return std::ranges::all_of(this->vect_coefficients_, [](const FunctionCoefficient* c) {
+    return c->is_time_independent();
+  });
+}
+
 /**
  * @brief Set the spatial coordinates for all FunctionCoefficients
  *
@@ -290,6 +296,14 @@ bool SumCoefficient::has_batch() const {
  */
 int SumCoefficient::batch_nb_variables() const {
   return this->has_batch() ? vect_coefficients_.front()->batch_nb_variables() : 0;
+}
+
+int SumCoefficient::batch_nb_auxiliary_variables() const {
+  int max_n = 0;
+  for (const auto* coef : this->vect_coefficients_) {
+    max_n = std::max(max_n, coef->batch_nb_auxiliary_variables());
+  }
+  return max_n;
 }
 
 /**
@@ -356,6 +370,26 @@ int SumCoefficient::variational_nb_variables() const {
   return 0;
 }
 
+int SumCoefficient::variational_nb_explicit_variables() const {
+  int max_n = 0;
+  for (const auto* coef : this->vect_coefficients_) {
+    if (coef->is_variational()) {
+      max_n = std::max(max_n, coef->variational_nb_explicit_variables());
+    }
+  }
+  return max_n;
+}
+
+int SumCoefficient::variational_nb_auxiliary_variables() const {
+  int max_n = 0;
+  for (const auto* coef : this->vect_coefficients_) {
+    if (coef->is_variational()) {
+      max_n = std::max(max_n, coef->variational_nb_auxiliary_variables());
+    }
+  }
+  return max_n;
+}
+
 /**
  * @brief True if a variational term reads the gradients of its explicit variables or is explicit
  * (evaluated with the gradients at the beginning of the time step)
@@ -388,6 +422,16 @@ bool SumCoefficient::is_isotropic() const {
     const auto* coef = this->vect_coefficients_[k];
     if (!coef->is_variational()) continue;
     if (this->is_explicit_term(k) || !coef->is_isotropic()) return false;
+  }
+  return true;
+}
+
+bool SumCoefficient::has_constant_isotropic_kappa() const {
+  if (!this->is_variational()) return false;
+  for (std::size_t k = 0; k < this->vect_coefficients_.size(); ++k) {
+    const auto* coef = this->vect_coefficients_[k];
+    if (!coef->is_variational()) continue;
+    if (this->is_explicit_term(k) || !coef->has_constant_isotropic_kappa()) return false;
   }
   return true;
 }

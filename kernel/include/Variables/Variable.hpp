@@ -128,6 +128,7 @@ class Variable {
   mfem::Vector get_last() const;
   mfem::Vector get_second_to_last() const;
   std::string getVariableName() const;
+  GlossaryType get_glossary_type() const { return this->variable_type_.type; }
   std::vector<std::string> get_additional_variable_info() const;
   void update(const mfem::Vector& unk);
 

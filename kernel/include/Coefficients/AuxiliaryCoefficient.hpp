@@ -108,5 +108,6 @@ class AuxiliaryCoefficient : public FunctionCoefficient {
   }
   bool has_batch() const final { return true; }
   int batch_nb_variables() const final { return EVAL::nb_variables; }
+  int batch_nb_auxiliary_variables() const final { return EVAL::nb_auxiliary_variables; }
   bool is_single_variable() const final { return EVAL::nb_variables == 1; }
 };

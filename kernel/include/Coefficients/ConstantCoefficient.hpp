@@ -57,4 +57,5 @@ class ConstantCoefficient : public FunctionCoefficient {
   double value_;
   inline explicit ConstantCoefficient(const double value) : value_(value) {}
   ~ConstantCoefficient() override = default;
+  bool is_time_independent() const override { return true; }
 };

@@ -43,6 +43,7 @@ Integrators::value Integrators::from(const std::string& v) {
       {"RelaxationTimeDerivative", Integrators::RelaxationTimeDerivative},
       {"Fick", Integrators::Fick},
       {"Fourier", Integrators::Fourier},
+      {"AnisotropicFourier", Integrators::AnisotropicFourier},
       {"CahnHilliard", Integrators::CahnHilliard},
       {"AllenCahn", Integrators::AllenCahn},
       {"SplitAllenCahn", Integrators::SplitAllenCahn},

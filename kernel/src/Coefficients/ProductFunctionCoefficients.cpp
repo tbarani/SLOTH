@@ -302,6 +302,12 @@ bool ProductCoefficient::uses_coordinates() const {
   return false;
 }
 
+bool ProductCoefficient::is_time_independent() const {
+  return std::ranges::all_of(this->vect_coefficients_, [](const FunctionCoefficient* c) {
+    return c->is_time_independent();
+  });
+}
+
 /**
  * @brief Set the spatial coordinates for all FunctionCoefficients
  *
@@ -332,6 +338,14 @@ bool ProductCoefficient::is_single_variable() const {
  */
 int ProductCoefficient::batch_nb_variables() const {
   return this->has_batch() ? vect_coefficients_.front()->batch_nb_variables() : 0;
+}
+
+int ProductCoefficient::batch_nb_auxiliary_variables() const {
+  int max_n = 0;
+  for (const auto* coef : this->vect_coefficients_) {
+    max_n = std::max(max_n, coef->batch_nb_auxiliary_variables());
+  }
+  return max_n;
 }
 
 /**
@@ -499,6 +513,26 @@ int ProductCoefficient::variational_nb_variables() const {
     if (coef->is_variational()) return coef->variational_nb_variables();
   }
   return 0;
+}
+
+int ProductCoefficient::variational_nb_explicit_variables() const {
+  int max_n = 0;
+  for (const auto* coef : this->vect_coefficients_) {
+    if (coef->is_variational()) {
+      max_n = std::max(max_n, coef->variational_nb_explicit_variables());
+    }
+  }
+  return max_n;
+}
+
+int ProductCoefficient::variational_nb_auxiliary_variables() const {
+  int max_n = 0;
+  for (const auto* coef : this->vect_coefficients_) {
+    if (coef->is_variational()) {
+      max_n = std::max(max_n, coef->variational_nb_auxiliary_variables());
+    }
+  }
+  return max_n;
 }
 
 /**

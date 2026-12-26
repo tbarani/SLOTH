@@ -42,11 +42,15 @@
 #include "Couplings/Coupling.hpp"
 #include "Factory/ListFactory.hpp"
 #include "FFT/AlignedPeriodicMesh.hpp"
+#ifdef SLOTH_ALOUETTE_WITH_MGIS
+#include "FFT/AlouetteMgisLaw.hpp"
+#endif
 #include "FFT/FFTBackendBase.hpp"
 #include "FFT/FFTRuntime.hpp"
 #include "FFT/IsotropicLinearElasticLaw.hpp"
 #include "FFT/MeshGridTransfer.hpp"
 #include "FFT/StructuredGridSpec.hpp"
+#include "Multiscale/ThermalRvePool.hpp"
 #include "Operators/ListOperators.hpp"
 #include "PostProcessing/postprocessing.hpp"
 #include "PreProcessing/GrainBoundaryTopology.hpp"

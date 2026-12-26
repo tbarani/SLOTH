@@ -37,6 +37,7 @@
 #include <utility>
 #include <vector>
 
+#include "Options/FFTOptions.hpp"
 #include "Time/TimeStepFailure.hpp"
 #include "mfem.hpp"  // NOLINT [no include the directory when naming mfem include file]
 
@@ -46,7 +47,47 @@
 
 namespace Sloth::FFT::mechanics_problem_detail {
 
+inline std::string canonical_green_operator(const std::string& token) {
+  switch (FFTGreenOperator::from(token)) {
+    case FFTGreenOperator::WillotFD:
+      return "WillotFD";
+    case FFTGreenOperator::HEX1:
+      return "WillotHEX1";
+    case FFTGreenOperator::Classical:
+      return "Classical";
+    case FFTGreenOperator::Continuum:
+      return "Continuum";
+  }
+  return "WillotHEX1";
+}
+
 inline double positive_part(double x) noexcept { return (x > 0.0) ? x : 0.0; }
+
+inline void validate_energy_model(const Coefficients& law, const Coefficients& energy,
+                                  bool split) {
+  for (std::size_t i = 0; i < law.size(); ++i) {
+    const auto& c = law[i];
+    const bool custom = c.get_type() == GlossaryType::Custom;
+    if (custom && c.get_custom_name().starts_with("eigenstrain_")) {
+      throw std::invalid_argument("FFTMechanicsProblem: energy needs elastic strain; "
+                                  "eigenstrain is not supported for psi or psi_plus.");
+    }
+    if (!split && (c.get_type() == GlossaryType::Pressure ||
+                   (custom && c.get_custom_name().starts_with("prestress_")))) {
+      throw std::invalid_argument("FFTMechanicsProblem: psi = sigma:eps/2 is invalid with prestress.");
+    }
+  }
+  if (!split) return;
+  bool lambda = false, mu = false;
+  for (std::size_t i = 0; i < energy.size(); ++i) {
+    lambda |= energy[i].get_type() == GlossaryType::LameFirstParameter;
+    mu |= energy[i].get_type() == GlossaryType::ShearModulus;
+  }
+  if (!lambda || !mu) {
+    throw std::invalid_argument("FFTMechanicsProblem: split energy requires both "
+                                "LameFirstParameter and ShearModulus.");
+  }
+}
 
 inline void compute_elastic_energy_slab(
     const Sloth::FFT::MechanicsCellEngine& engine, int dim, bool spectral_split,
@@ -146,11 +187,13 @@ inline void eval_energy_lame_slabs(const Coefficients& coeffs, const Sloth::FFT:
     const int nb_var = c.batch_nb_variables();
     if (nb_var > 0 && !c.is_variational()) {
       mfem::Vector vals(static_cast<int>(n) * nb_var);
-      vals = 0.0;
+      std::fill_n(vals.HostWrite(), n * static_cast<std::size_t>(nb_var), 0.0);
       mfem::Vector empty;
       mfem::Vector aux_buf(static_cast<int>(n) * naux);
       mfem::Vector coords(static_cast<int>(n) * spec.dim);
       mfem::Vector F(static_cast<int>(n));
+      double* h_aux = (naux > 0) ? aux_buf.HostWrite() : nullptr;
+      double* h_coords = coords.HostWrite();
       for (int k = 0; k < lnz; ++k) {
         const int gk = spec.local_low[2] + k;
         for (int j = 0; j < lny; ++j) {
@@ -159,17 +202,19 @@ inline void eval_energy_lame_slabs(const Coefficients& coeffs, const Sloth::FFT:
             const int gi = spec.local_low[0] + i;
             const std::size_t q = spec.local_index(i, j, k);
             for (int a = 0; a < naux; ++a) {
-              aux_buf(static_cast<int>(q) * naux + a) = aux_slabs[static_cast<std::size_t>(a)][q];
+              h_aux[q * static_cast<std::size_t>(naux) + static_cast<std::size_t>(a)] =
+                  aux_slabs[static_cast<std::size_t>(a)][q];
             }
             const auto vc = spec.voxel_center(gi, gj, gk);
             for (int d = 0; d < spec.dim; ++d) {
-              coords(static_cast<int>(q) * spec.dim + d) = vc[static_cast<std::size_t>(d)];
+              h_coords[q * static_cast<std::size_t>(spec.dim) + static_cast<std::size_t>(d)] =
+                  vc[static_cast<std::size_t>(d)];
             }
           }
         }
       }
       if (c.eval_batch(static_cast<int>(n), vals, empty, aux_buf, coords, &F, nullptr, nullptr)) {
-        std::copy_n(F.GetData(), n, dst.data());
+        std::copy_n(F.HostRead(), n, dst.data());
         continue;
       }
     }
@@ -198,6 +243,15 @@ inline void eval_energy_lame_slabs(const Coefficients& coeffs, const Sloth::FFT:
   }
 }
 
+inline bool all_coeffs_time_independent(const std::vector<Coefficients>& coeffs) {
+  for (const auto& cs : coeffs) {
+    for (std::size_t i = 0; i < cs.size(); ++i) {
+      if (!cs[i].is_time_independent()) return false;
+    }
+  }
+  return true;
+}
+
 inline Sloth::FFT::MechanicsSolveOptions read_solve_options(const Parameters& params) {
   Sloth::FFT::MechanicsSolveOptions opts;
   opts.max_iter = params.template get_param_value_or_default<int>("max_iter", 500);
@@ -213,6 +267,45 @@ inline Sloth::FFT::MechanicsSolveOptions read_solve_options(const Parameters& pa
   opts.macro_strain[3] = params.template get_param_value_or_default<double>("E_xy", 0.0);
   opts.macro_strain[4] = params.template get_param_value_or_default<double>("E_xz", 0.0);
   opts.macro_strain[5] = params.template get_param_value_or_default<double>("E_yz", 0.0);
+
+  opts.solver_type =
+      params.template get_param_value_or_default<std::string>("solver_type", "fixed_point");
+  opts.newton.krylov_rtol = params.template get_param_value_or_default<double>("krylov_rtol", 1.0e-4);
+  opts.newton.krylov_max_iter = params.template get_param_value_or_default<int>("krylov_max_iter", 60);
+  opts.newton.krylov_restart = params.template get_param_value_or_default<int>("krylov_restart", 30);
+  opts.newton.use_line_search =
+      params.template get_param_value_or_default<bool>("use_line_search", true);
+
+  constexpr std::array<const char*, 6> kBcKeys{"bc_xx", "bc_yy", "bc_zz", "bc_xy", "bc_xz", "bc_yz"};
+  constexpr std::array<const char*, 6> kEKeys{"E_xx", "E_yy", "E_zz", "E_xy", "E_xz", "E_yz"};
+  constexpr std::array<const char*, 6> kSKeys{"Sigma_xx", "Sigma_yy", "Sigma_zz",
+                                              "Sigma_xy", "Sigma_xz", "Sigma_yz"};
+  bool any_load_spec = false;
+  for (std::size_t c = 0; c < 6; ++c) {
+    if (params.has_parameter(kBcKeys[c]) || params.has_parameter(kSKeys[c])) {
+      any_load_spec = true;
+      break;
+    }
+  }
+  if (any_load_spec) {
+    Sloth::FFT::MacroLoad load;
+    for (std::size_t c = 0; c < 6; ++c) {
+      const std::string bc_str =
+          params.template get_param_value_or_default<std::string>(kBcKeys[c],
+                                                                  params.has_parameter(kSKeys[c]) ? "stress" : "strain");
+      if (bc_str == "stress" || bc_str == "Stress") {
+        load.bc[c] = Sloth::FFT::MacroComponentBC::Stress;
+        load.target[c] = params.template get_param_value_or_default<double>(kSKeys[c], 0.0);
+      } else if (bc_str == "strain" || bc_str == "Strain") {
+        load.bc[c] = Sloth::FFT::MacroComponentBC::Strain;
+        load.target[c] = params.template get_param_value_or_default<double>(kEKeys[c], 0.0);
+      } else {
+        throw std::invalid_argument(std::string("FFTMechanicsProblem: unknown ") + kBcKeys[c] +
+                                    " value '" + bc_str + "' (expected 'strain' or 'stress').");
+      }
+    }
+    opts.macro_load = load;
+  }
   return opts;
 }
 
@@ -233,8 +326,8 @@ inline std::unique_ptr<Sloth::FFT::MechanicsCellEngine> default_engine_factory(
   cfg.origin[2] = params.template get_param_value_or_default<double>("origin_z", 0.0);
   cfg.use_anderson = params.template get_param_value_or_default<bool>("use_anderson", true);
   cfg.r2c = params.template get_param_value_or_default<bool>("r2c", true);
-  cfg.green_operator =
-      params.template get_param_value_or_default<std::string>("green_operator", "WillotHEX1");
+  cfg.green_operator = canonical_green_operator(
+      params.template get_param_value_or_default<std::string>("green_operator", "WillotHEX1"));
   if (params.has_parameter("lambda_ref")) {
     cfg.lambda_ref = params.template get_param_value<double>("lambda_ref");
   }
@@ -274,16 +367,48 @@ struct FFTMechanicsProblem<VAR, PST>::Impl {
   std::unique_ptr<Sloth::FFT::MeshGridTransfer> transfer;
   Sloth::FFT::MechanicsSolveOptions solve_opts;
   Sloth::FFT::MechanicsSolveResult last_result;
+  Sloth::FFT::MechanicsSolveResult saved_result;
+  bool solved_this_step{false};
+  bool force_resolve_after_restore{false};
+  std::multimap<IterationKey, SpecializedValue> trial_specialized;
   std::vector<std::vector<double>> aux_buffers;
   std::vector<std::vector<double>> prev_aux_buffers;
+  std::vector<std::vector<double>> saved_prev_aux_buffers;
+  std::vector<std::vector<double>> trial_prev_aux_buffers;
   std::vector<double> scratch_out;
   std::vector<double> energy_lambda;
   std::vector<double> energy_mu;
+  std::vector<double> saved_energy_lambda;
+  std::vector<double> saved_energy_mu;
+  bool energy_lame_valid{false};
+  bool saved_energy_lame_valid{false};
   int solve_stride{1};
   double aux_change_tol{0.0};
+  bool allow_time_subcycling{false};
   bool spectral_split{false};
   bool has_solved_once{false};
+  bool saved_has_solved_once{false};
   std::multimap<IterationKey, SpecializedValue> time_specialized;
+
+  bool can_reuse_solution() const {
+    return !factory && !local_law_factory &&
+           Sloth::FFT::mechanics_problem_detail::all_coeffs_time_independent(coeffs);
+  }
+
+  void validate_reuse_policy() const {
+    if (!can_reuse_solution()) {
+      if (aux_change_tol > 0.0) {
+        throw std::invalid_argument(
+            "FFTMechanicsProblem: aux_change_tol > 0 is unsupported with time-dependent "
+            "coefficients or custom engines/laws.");
+      }
+      if (solve_stride > 1 && !allow_time_subcycling) {
+        throw std::invalid_argument(
+            "FFTMechanicsProblem: solve_stride > 1 with time-dependent coefficients or custom "
+            "engines/laws requires allow_time_subcycling = true.");
+      }
+    }
+  }
 
   Impl(const Parameters& p, const std::vector<Coefficients>& c, EngineFactory f,
        LocalLawFactory law_f = {})
@@ -291,9 +416,12 @@ struct FFTMechanicsProblem<VAR, PST>::Impl {
     solve_opts = Sloth::FFT::mechanics_problem_detail::read_solve_options(params);
     solve_stride = std::max(1, params.template get_param_value_or_default<int>("solve_stride", 1));
     aux_change_tol = params.template get_param_value_or_default<double>("aux_change_tol", 0.0);
+    allow_time_subcycling =
+        params.template get_param_value_or_default<bool>("allow_time_subcycling", false);
     const std::string split =
         params.template get_param_value_or_default<std::string>("elastic_split", "none");
     spectral_split = (split == "spectral");
+    validate_reuse_policy();
   }
 };
 
@@ -308,12 +436,28 @@ FFTMechanicsProblem<VAR, PST>::FFTMechanicsProblem(const std::string& name,
 
 template <class VAR, class PST>
 template <PbVar<VAR>... Args>
+FFTMechanicsProblem<VAR, PST>::FFTMechanicsProblem(const Parameters& params, VAR& variables,
+                                                   const std::vector<Coefficients>& coeffs,
+                                                   PST& pst, Args&&... auxvariables)
+    : FFTMechanicsProblem("FFTMechanicsProblem", params, variables, coeffs, pst,
+                          std::forward<Args>(auxvariables)...) {}
+
+template <class VAR, class PST>
+template <PbVar<VAR>... Args>
 FFTMechanicsProblem<VAR, PST>::FFTMechanicsProblem(const std::string& name,
                                                    const Parameters& params, VAR& variables,
                                                    const std::vector<Coefficients>& coeffs,
                                                    Args&&... auxvariables)
     : ProblemBase<VAR, PST>(name, variables, coeffs, std::forward<Args>(auxvariables)...),
       impl_(std::make_shared<Impl>(params, coeffs, EngineFactory{})) {}
+
+template <class VAR, class PST>
+template <PbVar<VAR>... Args>
+FFTMechanicsProblem<VAR, PST>::FFTMechanicsProblem(const Parameters& params, VAR& variables,
+                                                   const std::vector<Coefficients>& coeffs,
+                                                   Args&&... auxvariables)
+    : FFTMechanicsProblem("FFTMechanicsProblem", params, variables, coeffs,
+                          std::forward<Args>(auxvariables)...) {}
 
 template <class VAR, class PST>
 template <PbVar<VAR>... Args>
@@ -325,6 +469,15 @@ FFTMechanicsProblem<VAR, PST>::FFTMechanicsProblem(const std::string& name,
     : ProblemBase<VAR, PST>(name, variables, coeffs, convergence, pst,
                             std::forward<Args>(auxvariables)...),
       impl_(std::make_shared<Impl>(params, coeffs, EngineFactory{})) {}
+
+template <class VAR, class PST>
+template <PbVar<VAR>... Args>
+FFTMechanicsProblem<VAR, PST>::FFTMechanicsProblem(const Parameters& params, VAR& variables,
+                                                   const std::vector<Coefficients>& coeffs,
+                                                   Convergence& convergence, PST& pst,
+                                                   Args&&... auxvariables)
+    : FFTMechanicsProblem("FFTMechanicsProblem", params, variables, coeffs, convergence, pst,
+                          std::forward<Args>(auxvariables)...) {}
 
 template <class VAR, class PST>
 template <PbVar<VAR>... Args>
@@ -357,13 +510,16 @@ void FFTMechanicsProblem<VAR, PST>::set_local_law_factory(LocalLawFactory factor
 
 template <class VAR, class PST>
 void FFTMechanicsProblem<VAR, PST>::initialize(const double&, const double) {
+  impl_->validate_reuse_policy();
   auto* fes = this->variables_[0].get_fespace();
   MPI_Comm comm = fes->GetComm();
+  const Parameters eff_params =
+      Sloth::FFT::infer_grid_params_from_mesh(impl_->params, fes->GetParMesh());
   if (impl_->factory) {
-    impl_->engine = impl_->factory(comm, impl_->params, impl_->coeffs);
+    impl_->engine = impl_->factory(comm, eff_params, impl_->coeffs);
   } else {
     impl_->engine = Sloth::FFT::mechanics_problem_detail::default_engine_factory(
-        comm, impl_->params, impl_->coeffs, impl_->local_law_factory);
+        comm, eff_params, impl_->coeffs, impl_->local_law_factory);
   }
   const auto& spec = impl_->engine->grid_spec();
 
@@ -379,6 +535,11 @@ void FFTMechanicsProblem<VAR, PST>::initialize(const double&, const double) {
   impl_->transfer = std::make_unique<Sloth::FFT::MeshGridTransfer>(comm, spec, fes, f2f, g2f);
   impl_->scratch_out.assign(spec.local_size(), 0.0);
   impl_->has_solved_once = false;
+  impl_->saved_has_solved_once = false;
+  impl_->solved_this_step = false;
+  impl_->force_resolve_after_restore = false;
+  impl_->energy_lame_valid = false;
+  impl_->saved_energy_lame_valid = false;
 
   std::size_t naux = 0;
   for (const auto* container : this->auxvariables_) {
@@ -386,6 +547,9 @@ void FFTMechanicsProblem<VAR, PST>::initialize(const double&, const double) {
   }
   impl_->aux_buffers.assign(naux, std::vector<double>(spec.local_size(), 0.0));
   impl_->prev_aux_buffers.clear();
+  impl_->saved_prev_aux_buffers.clear();
+  impl_->trial_prev_aux_buffers.clear();
+  impl_->trial_specialized.clear();
 }
 
 template <class VAR, class PST>
@@ -408,9 +572,12 @@ void FFTMechanicsProblem<VAR, PST>::do_time_step(
     }
   }
 
-  // Optional stride/trigger check
-  bool need_solve = !impl_->has_solved_once || ((iter - 1) % impl_->solve_stride == 0);
-  if (need_solve && impl_->has_solved_once && impl_->aux_change_tol > 0.0 &&
+  // Optional stride/trigger check: only allowed for time-independent built-in laws.
+  const bool can_reuse = impl_->can_reuse_solution();
+  bool need_solve = !can_reuse || !impl_->has_solved_once || impl_->force_resolve_after_restore ||
+                    ((iter - 1) % impl_->solve_stride == 0);
+  if (can_reuse && need_solve && impl_->has_solved_once && !impl_->force_resolve_after_restore &&
+      !aux_views.empty() && impl_->aux_change_tol > 0.0 &&
       impl_->prev_aux_buffers.size() == impl_->aux_buffers.size()) {
     double local_max_diff = 0.0;
     for (std::size_t a = 0; a < impl_->aux_buffers.size(); ++a) {
@@ -425,6 +592,7 @@ void FFTMechanicsProblem<VAR, PST>::do_time_step(
     need_solve = (global_max_diff > impl_->aux_change_tol);
   }
 
+  impl_->solved_this_step = false;
   if (need_solve) {
     impl_->engine->set_auxiliary_slabs(aux_views, current_time + current_time_step,
                                        current_time_step);
@@ -435,8 +603,12 @@ void FFTMechanicsProblem<VAR, PST>::do_time_step(
                             std::to_string(impl_->last_result.residual) + ")");
     }
     impl_->has_solved_once = true;
-    impl_->prev_aux_buffers = impl_->aux_buffers;
-    impl_->engine->commit_internal_state();
+    impl_->solved_this_step = true;
+    impl_->force_resolve_after_restore = false;
+    impl_->energy_lame_valid = false;
+    if (can_reuse && impl_->aux_change_tol > 0.0) {
+      impl_->trial_prev_aux_buffers = impl_->aux_buffers;
+    }
   }
 
   // Project requested mechanical fields back onto SLOTH Variables
@@ -472,16 +644,17 @@ void FFTMechanicsProblem<VAR, PST>::do_time_step(
       src_slab = impl_->scratch_out;
     } else if (tag == "psi" || tag == "psi_plus") {
       const bool use_split = (tag == "psi_plus") || impl_->spectral_split;
-      if (use_split) {
-        if (impl_->coeffs.empty()) {
-          throw std::invalid_argument(
-              "FFTMechanicsProblem '" + this->name_ +
-              "': spectral elastic energy split requires undegraded LameFirstParameter and "
-              "ShearModulus coefficients.");
-        }
+      if (impl_->coeffs.empty() || impl_->factory || impl_->local_law_factory) {
+        throw std::invalid_argument("FFTMechanicsProblem: energy output requires the built-in "
+                                    "isotropic linear elastic law.");
+      }
+      Sloth::FFT::mechanics_problem_detail::validate_energy_model(
+          impl_->coeffs.front(), impl_->coeffs[energy_coeff_idx], use_split);
+      if (use_split && (impl_->solved_this_step || !impl_->energy_lame_valid)) {
         Sloth::FFT::mechanics_problem_detail::eval_energy_lame_slabs(
             impl_->coeffs[energy_coeff_idx], spec, current_time + current_time_step,
             current_time_step, aux_views, impl_->energy_lambda, impl_->energy_mu);
+        impl_->energy_lame_valid = true;
       }
       Sloth::FFT::mechanics_problem_detail::compute_elastic_energy_slab(
           *impl_->engine, spec.dim, use_split, impl_->energy_lambda, impl_->energy_mu,
@@ -497,20 +670,21 @@ void FFTMechanicsProblem<VAR, PST>::do_time_step(
     this->unknown_.emplace_back(*(vect_unk[i]));
   }
 
-  // Record specialized CSV diagnostics
+  // Stage specialized CSV diagnostics until step acceptance.
+  impl_->trial_specialized.clear();
   if (this->has_pst() && this->get_pst().need_specialized(iter)) {
     const IterationKey key(iter, current_time_step, current_time + current_time_step);
-    impl_->time_specialized.emplace(
+    impl_->trial_specialized.emplace(
         key, SpecializedValue("fft_iters[-]", static_cast<double>(impl_->last_result.iterations)));
-    impl_->time_specialized.emplace(
+    impl_->trial_specialized.emplace(
         key, SpecializedValue("fft_residual[-]", impl_->last_result.residual));
-    impl_->time_specialized.emplace(
+    impl_->trial_specialized.emplace(
         key, SpecializedValue("mean_sigma_xx[Pa]", impl_->last_result.mean_stress[0]));
-    impl_->time_specialized.emplace(
+    impl_->trial_specialized.emplace(
         key, SpecializedValue("mean_sigma_yy[Pa]", impl_->last_result.mean_stress[1]));
-    impl_->time_specialized.emplace(
+    impl_->trial_specialized.emplace(
         key, SpecializedValue("mean_sigma_zz[Pa]", impl_->last_result.mean_stress[2]));
-    impl_->time_specialized.emplace(
+    impl_->trial_specialized.emplace(
         key, SpecializedValue("mean_sigma_xy[Pa]", impl_->last_result.mean_stress[3]));
   }
 
@@ -529,6 +703,23 @@ void FFTMechanicsProblem<VAR, PST>::save_csv(const int, const double) {
 }
 
 template <class VAR, class PST>
+void FFTMechanicsProblem<VAR, PST>::commit_time_scheme_state() {
+  if (impl_->solved_this_step) {
+    if (impl_->can_reuse_solution() && impl_->aux_change_tol > 0.0) {
+      impl_->prev_aux_buffers = std::move(impl_->trial_prev_aux_buffers);
+    }
+    if (impl_->engine != nullptr) {
+      impl_->engine->commit_internal_state();
+    }
+  }
+  impl_->trial_prev_aux_buffers.clear();
+  impl_->time_specialized.merge(impl_->trial_specialized);
+  impl_->trial_specialized.clear();
+  impl_->solved_this_step = false;
+  impl_->force_resolve_after_restore = false;
+}
+
+template <class VAR, class PST>
 void FFTMechanicsProblem<VAR, PST>::finalize() {
   if (this->has_pst() && !this->get_pst().get_enable_save_specialized_at_iter()) {
     if (mfem::Mpi::WorldRank() == 0 && !impl_->time_specialized.empty() &&
@@ -541,7 +732,10 @@ void FFTMechanicsProblem<VAR, PST>::finalize() {
 
 template <class VAR, class PST>
 int FFTMechanicsProblem<VAR, PST>::get_nonlinear_iterations() const {
-  return impl_->last_result.iterations;
+  // The time controller's thresholds are for Newton, not fixed-point iterations.
+  return impl_->solved_this_step && impl_->solve_opts.solver_type == "newton"
+             ? impl_->last_result.iterations
+             : -1;
 }
 
 template <class VAR, class PST>
@@ -556,6 +750,14 @@ bool FFTMechanicsProblem<VAR, PST>::is_aligned_fast_path() const {
 
 template <class VAR, class PST>
 void FFTMechanicsProblem<VAR, PST>::save_time_scheme_state() {
+  impl_->trial_specialized.clear();
+  impl_->trial_prev_aux_buffers.clear();
+  impl_->saved_result = impl_->last_result;
+  impl_->saved_has_solved_once = impl_->has_solved_once;
+  impl_->saved_prev_aux_buffers = impl_->prev_aux_buffers;
+  impl_->saved_energy_lambda = impl_->energy_lambda;
+  impl_->saved_energy_mu = impl_->energy_mu;
+  impl_->saved_energy_lame_valid = impl_->energy_lame_valid;
   if (impl_->engine != nullptr) {
     impl_->engine->save_internal_state();
   }
@@ -563,6 +765,19 @@ void FFTMechanicsProblem<VAR, PST>::save_time_scheme_state() {
 
 template <class VAR, class PST>
 void FFTMechanicsProblem<VAR, PST>::restore_time_scheme_state() {
+  if (impl_->solved_this_step) {
+    // Engine may retain rejected stress fields; force re-solve on the retry.
+    impl_->force_resolve_after_restore = true;
+  }
+  impl_->trial_specialized.clear();
+  impl_->trial_prev_aux_buffers.clear();
+  impl_->last_result = impl_->saved_result;
+  impl_->has_solved_once = impl_->saved_has_solved_once;
+  impl_->prev_aux_buffers = impl_->saved_prev_aux_buffers;
+  impl_->energy_lambda = impl_->saved_energy_lambda;
+  impl_->energy_mu = impl_->saved_energy_mu;
+  impl_->energy_lame_valid = impl_->saved_energy_lame_valid;
+  impl_->solved_this_step = false;
   if (impl_->engine != nullptr) {
     impl_->engine->restore_internal_state();
   }

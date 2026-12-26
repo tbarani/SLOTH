@@ -274,7 +274,7 @@ void Coupling<Args...>::execute(const int& iter, double& next_time, const double
   }
 
   this->pb_convergence_.clear();
-  // One pass: each problem is solved then updated before the next one
+  // Publish trial variables before the next problem runs; commit only on global acceptance.
   this->for_each_problem([&](auto& problem) {
     double pp_next_time = current_time;
     problem.execute(iter, pp_next_time, current_time, current_time_step);
@@ -295,6 +295,11 @@ void Coupling<Args...>::execute(const int& iter, double& next_time, const double
 template <class... Args>
 void Coupling<Args...>::update() {
   // this->for_each_problem([](auto& problem) { problem.update(); });
+}
+
+template <class... Args>
+void Coupling<Args...>::commit_state() {
+  this->for_each_problem([](auto& problem) { problem.commit_state(); });
 }
 
 /**

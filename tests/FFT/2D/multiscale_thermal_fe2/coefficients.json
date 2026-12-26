@@ -1,0 +1,23 @@
+[
+    {
+        "expression": "k0 + dk * (T - 300.0)",
+        "variables": "T",
+        "constants": "(k0:2.0),(dk:0.01)",
+        "class_name": "Phase0Conductivity",
+        "outputfile": "MultiscaleThermalFE2Coefficients"
+    },
+    {
+        "expression": "k0 + dk * (T - 300.0)",
+        "variables": "T",
+        "constants": "(k0:6.0),(dk:0.02)",
+        "class_name": "Phase1Conductivity",
+        "outputfile": "MultiscaleThermalFE2Coefficients"
+    },
+    {
+        "expression": "exp(-Ea * (1.0 / T - 1.0 / Tref))",
+        "variables": "T",
+        "constants": "(Ea:1200.0),(Tref:450.0)",
+        "class_name": "ClockRate",
+        "outputfile": "MultiscaleThermalFE2Coefficients"
+    }
+]

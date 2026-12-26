@@ -31,6 +31,7 @@
 #include "Options/CalphadOptions.hpp"
 #include "Options/DiffusionOptions.hpp"
 #include "Options/EstimatorsOptions.hpp"
+#include "Options/FFTOptions.hpp"
 #include "Options/IntegratorsOptions.hpp"
 #include "Options/PhaseFieldOptions.hpp"
 #include "Options/PhysicalConvergenceOptions.hpp"

@@ -10,7 +10,9 @@ file(GLOB_RECURSE SLOTH_SRC CONFIGURE_DEPENDS
     ${CMAKE_SOURCE_DIR}/kernel/src/*.cpp
 )
 if(NOT SLOTH_USE_ALOUETTE)
-    list(FILTER SLOTH_SRC EXCLUDE REGEX ".*/FFT/Alouette.*\\.cpp$")
+    list(FILTER SLOTH_SRC EXCLUDE REGEX ".*/(FFT|Multiscale)/Alouette.*\\.cpp$")
+else()
+    list(FILTER SLOTH_SRC EXCLUDE REGEX ".*/FFT/AlouetteMgisLaw\\.cpp$")
 endif()
 
 
@@ -115,12 +117,27 @@ endif(SLOTH_USE_LIBTORCH)
 # ########################
 # Alouette FFT backend
 # ########################
+set(SLOTH_ALOUETTE_WITH_FFTW OFF CACHE INTERNAL "")
+set(SLOTH_ALOUETTE_WITH_MGIS OFF CACHE INTERNAL "")
 if(SLOTH_USE_ALOUETTE)
     enable_language(C)
     find_package(Alouette REQUIRED)
     target_link_libraries(Sloth PUBLIC alouette::core)
     target_compile_definitions(Sloth PUBLIC SLOTH_USE_ALOUETTE=1)
-    message(STATUS "Sloth built with Alouette FFT backend (alouette::core)")
+    if(ALOUETTE_WITH_FFTW OR ALOUETTE_HEFFTE_HAS_FFTW)
+        set(SLOTH_ALOUETTE_WITH_FFTW ON CACHE INTERNAL "")
+    endif()
+    if(ALOUETTE_WITH_MGIS)
+        set(SLOTH_ALOUETTE_WITH_MGIS ON CACHE INTERNAL "")
+        target_sources(Sloth PRIVATE ${CMAKE_SOURCE_DIR}/kernel/src/FFT/AlouetteMgisLaw.cpp)
+        target_compile_definitions(Sloth PUBLIC SLOTH_ALOUETTE_WITH_MGIS=1)
+    endif()
+    set(SLOTH_SUMMARY_ALOUETTE_HOST_FFT "${ALOUETTE_HOST_FFT_BACKEND}" CACHE INTERNAL "")
+    set(SLOTH_SUMMARY_ALOUETTE_HEFFTE_FFTW "${ALOUETTE_HEFFTE_HAS_FFTW}" CACHE INTERNAL "")
+    set(SLOTH_SUMMARY_ALOUETTE_ALLOW_FFTW "${ALOUETTE_ALLOW_FFTW}" CACHE INTERNAL "")
+    set(SLOTH_SUMMARY_ALOUETTE_WITH_MGIS "${ALOUETTE_WITH_MGIS}" CACHE INTERNAL "")
+    set(SLOTH_SUMMARY_ALOUETTE_WITH_GPU "${ALOUETTE_WITH_GPU}" CACHE INTERNAL "")
+    message(STATUS "Sloth built with Alouette FFT backend (alouette::core, host FFT=${ALOUETTE_HOST_FFT_BACKEND}, heFFTe FFTW=${ALOUETTE_HEFFTE_HAS_FFTW}, MGIS=${ALOUETTE_WITH_MGIS})")
 endif(SLOTH_USE_ALOUETTE)
 
 # ########################

@@ -1,0 +1,26 @@
+[
+    {
+        "expression": "k2 + (k1 - k2) * (1 - sign(x - x0)) / 2",
+        "variables": "q",
+        "coordinates": "x,y",
+        "constants": "(k1:1.0),(k2:9.0),(x0:0.5)",
+        "class_name": "AnisoKxx",
+        "outputfile": "AnisotropicThermalCoefficients"
+    },
+    {
+        "expression": "k2 + (k1 - k2) * (1 - sign(x - x0)) / 2",
+        "variables": "q",
+        "coordinates": "x,y",
+        "constants": "(k1:2.0),(k2:8.0),(x0:0.5)",
+        "class_name": "AnisoKyy",
+        "outputfile": "AnisotropicThermalCoefficients"
+    },
+    {
+        "expression": "k2 + (k1 - k2) * (1 - sign(x - x0)) / 2",
+        "variables": "q",
+        "coordinates": "x,y",
+        "constants": "(k1:0.2),(k2:0.8),(x0:0.5)",
+        "class_name": "AnisoKxy",
+        "outputfile": "AnisotropicThermalCoefficients"
+    }
+]

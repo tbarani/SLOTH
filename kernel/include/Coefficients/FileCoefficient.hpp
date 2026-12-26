@@ -78,6 +78,7 @@ class FileCoefficient : public FunctionCoefficient {
   Geometry geometry() const;
   const std::array<double, 2>& axis_center() const;
   int input_dim() const;
+  bool is_time_independent() const override;
 
   double value(double time, std::span<const double> coordinates) const;
 

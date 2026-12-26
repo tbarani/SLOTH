@@ -83,4 +83,5 @@ class TabulatedFunction {
 
   int input_dim() const { return spatial_dim_; }
   bool has_data() const { return !data_.empty(); }
+  bool is_time_independent() const { return t_axis_.size() <= 1; }
 };

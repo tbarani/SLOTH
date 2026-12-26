@@ -68,6 +68,12 @@ class IsotropicLinearElasticLaw final : public MechanicsLocalLaw {
   void compute_stress(const std::array<std::span<const double>, 6>& strain,
                       const std::array<std::span<double>, 6>& stress) override;
 
+  bool supports_tangent() const override { return true; }
+
+  void compute_stress_and_tangent(const std::array<std::span<const double>, 6>& strain,
+                                  const std::array<std::span<double>, 6>& stress,
+                                  const std::array<std::span<double>, 36>& tangent) override;
+
  private:
   StructuredGridSpec spec_;
   Coefficients coeffs_;

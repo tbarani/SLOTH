@@ -261,6 +261,20 @@ class VariationalForm:
                 return None
         return lambdas
 
+    def has_constant_isotropic_kappa(self, varying_names: Sequence[str] = ()) -> bool:
+        """
+        True if the gradient part is isotropic and every kappa_i is independent of all
+        variables, gradients, data gradients, and any extra varying names (explicit, auxiliary,
+        coordinates, time).
+        """
+        lambdas = self.isotropic_coefficients()
+        if lambdas is None:
+            return False
+        forbidden = set(self.variables) | set(self.gradients) | {sp.Symbol(n) for n in varying_names}
+        for g in self.data_gradients.values():
+            forbidden |= set(g)
+        return all(not (lam.free_symbols & forbidden) for lam in lambdas)
+
 
 def build_variational_form(expr, variable_names: Sequence[str], dimension: int,
                            regularization: float = DEFAULT_REGULARIZATION,

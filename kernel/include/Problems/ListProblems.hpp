@@ -30,6 +30,7 @@
 #include "Problems/FFTMechanicsProblem.hpp"
 #include "Problems/FFTThermalProblem.hpp"
 #include "Problems/MPIProblem.hpp"
+#include "Problems/MultiscaleThermalProblem.hpp"
 #include "Problems/Problem.hpp"
 #include "Problems/PropertyProblem.hpp"
 #include "Problems/SpectralProblem.hpp"

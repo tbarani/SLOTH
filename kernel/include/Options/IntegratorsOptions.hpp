@@ -37,6 +37,7 @@ struct Integrators {
   enum value {
     Fick,
     Fourier,
+    AnisotropicFourier,
     CahnHilliard,
     AllenCahn,
     TimeDerivative,

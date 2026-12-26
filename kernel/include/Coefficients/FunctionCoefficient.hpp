@@ -108,6 +108,8 @@ class FunctionCoefficient {
 
   /// True if the expression depends on the spatial coordinates ("coordinates" in the JSON file)
   virtual bool uses_coordinates() const { return false; }
+  /// True if the expression does not depend on time or time-step size (fail-safe default: false)
+  virtual bool is_time_independent() const { return false; }
   /// True if the expression is a function of one variable only (W, Fw, H, Log...). In an
   /// integrator with several blocks, it is then evaluated on the variable of its block only.
   virtual bool is_single_variable() const { return false; }
@@ -137,6 +139,8 @@ class FunctionCoefficient {
   /// Number of variables declared (derivatives given by eval_batch if has_batch()): 0 for a
   /// function of the auxiliary variables, coordinates or time only, or if not declared
   virtual int batch_nb_variables() const { return 0; }
+  /// Number of auxiliary variables declared for eval_batch, 0 if none or undeclared
+  virtual int batch_nb_auxiliary_variables() const { return 0; }
 
   //////////////////////////////////////////////////////////////////////////////
   // Variational coefficient: energy density f(u, grad u) ("variational" in the JSON file)
@@ -149,6 +153,10 @@ class FunctionCoefficient {
   /// Number of variables of a variational coefficient (derivatives given by
   /// eval_variational_batch), 0 otherwise
   virtual int variational_nb_variables() const { return 0; }
+  /// Number of explicit variables read by a variational coefficient, 0 otherwise
+  virtual int variational_nb_explicit_variables() const { return 0; }
+  /// Number of auxiliary variables read by a variational coefficient, 0 otherwise
+  virtual int variational_nb_auxiliary_variables() const { return 0; }
   /// True if a variational coefficient reads the gradients of its explicit variables
   virtual bool uses_explicit_gradients() const { return false; }
   /// True if a variational coefficient reads the gradients of its auxiliary variables
@@ -158,6 +166,9 @@ class FunctionCoefficient {
   /// variables and of the gradients, without cross derivative (f = sum_i kappa_i/2 |grad u_i|^2
   /// + g(u)); kappa_i given by the output d2f_dgrad2_isotropic of eval_variational_batch.
   virtual bool is_isotropic() const { return false; }
+  /// True if is_isotropic() and every kappa_i is strictly constant (independent of variables,
+  /// explicit/auxiliary variables, gradients, spatial coordinates, and time).
+  virtual bool has_constant_isotropic_kappa() const { return false; }
 
   /**
    * @brief Evaluation of a variational coefficient at a set of points

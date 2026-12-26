@@ -289,3 +289,61 @@ TEST_CASE("IsotropicLinearElasticLaw: validation errors", "[FFT][LocalLaw]") {
   REQUIRE_THROWS_AS(law_ok.compute_stress(buf.strain_views(), buf.stress_views()),
                     std::runtime_error);
 }
+
+TEST_CASE("IsotropicLinearElasticLaw: consistent tangent matches finite differences",
+          "[FFT][LocalLaw]") {
+  const auto spec = make_test_spec(2, 2, 1);
+  const std::size_t n = spec.local_size();
+
+  const double lam = 3.2;
+  const double mu = 1.7;
+  Coefficients coefs(Coefficient(Glossary::LameFirstParameter, lam),
+                     Coefficient(Glossary::ShearModulus, mu));
+  Sloth::FFT::IsotropicLinearElasticLaw law(spec, coefs);
+  law.update_properties({}, 0.0, 1.0, MPI_COMM_WORLD);
+  REQUIRE(law.supports_tangent());
+
+  TensorBuffers base(n);
+  const std::array<double, 6> eps{0.01, -0.004, 0.002, 0.003, -0.001, 0.005};
+  for (int c = 0; c < 6; ++c) {
+    std::fill(base.strain[static_cast<std::size_t>(c)].begin(),
+              base.strain[static_cast<std::size_t>(c)].end(), eps[static_cast<std::size_t>(c)]);
+  }
+  std::array<std::vector<double>, 36> K;
+  std::array<std::span<double>, 36> K_views{};
+  for (int k = 0; k < 36; ++k) {
+    K[static_cast<std::size_t>(k)].assign(n, 0.0);
+    K_views[static_cast<std::size_t>(k)] = std::span<double>(K[static_cast<std::size_t>(k)]);
+  }
+  law.compute_stress_and_tangent(base.strain_views(), base.stress_views(), K_views);
+
+  // Symmetry & TFEL true-shear diagonal check (2*mu on shear components 3, 4, 5)
+  for (int a = 0; a < 6; ++a) {
+    for (int b = 0; b < 6; ++b) {
+      REQUIRE(K[static_cast<std::size_t>(a * 6 + b)][0] ==
+              Catch::Approx(K[static_cast<std::size_t>(b * 6 + a)][0]).margin(1.0e-14));
+    }
+  }
+  REQUIRE(K[static_cast<std::size_t>(3 * 6 + 3)][0] == Catch::Approx(2.0 * mu).margin(1.0e-14));
+  REQUIRE(K[static_cast<std::size_t>(4 * 6 + 4)][0] == Catch::Approx(2.0 * mu).margin(1.0e-14));
+  REQUIRE(K[static_cast<std::size_t>(5 * 6 + 5)][0] == Catch::Approx(2.0 * mu).margin(1.0e-14));
+
+  // Central finite-difference verification of all 36 tangent entries
+  constexpr double h = 1.0e-7;
+  for (int b = 0; b < 6; ++b) {
+    TensorBuffers bp = base;
+    TensorBuffers bm = base;
+    for (std::size_t q = 0; q < n; ++q) {
+      bp.strain[static_cast<std::size_t>(b)][q] += h;
+      bm.strain[static_cast<std::size_t>(b)][q] -= h;
+    }
+    law.compute_stress(bp.strain_views(), bp.stress_views());
+    law.compute_stress(bm.strain_views(), bm.stress_views());
+    for (int a = 0; a < 6; ++a) {
+      const double fd = (bp.stress[static_cast<std::size_t>(a)][0] -
+                         bm.stress[static_cast<std::size_t>(a)][0]) /
+                        (2.0 * h);
+      REQUIRE(K[static_cast<std::size_t>(a * 6 + b)][0] == Catch::Approx(fd).margin(1.0e-7));
+    }
+  }
+}

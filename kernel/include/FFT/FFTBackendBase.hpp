@@ -30,7 +30,9 @@
 #include <array>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -71,6 +73,20 @@ class MechanicsLocalLaw {
   virtual void compute_stress(const std::array<std::span<const double>, 6>& strain,
                               const std::array<std::span<double>, 6>& stress) = 0;
 
+  /// Return true if compute_stress_and_tangent() is implemented.
+  virtual bool supports_tangent() const { return false; }
+
+  /// Evaluate stress and 36-component row-major tangent K[a*6+b] (TFEL true shear).
+  virtual void compute_stress_and_tangent(const std::array<std::span<const double>, 6>& strain,
+                                          const std::array<std::span<double>, 6>& stress,
+                                          const std::array<std::span<double>, 36>& tangent) {
+    (void)strain;
+    (void)stress;
+    (void)tangent;
+    throw std::logic_error(
+        "MechanicsLocalLaw::compute_stress_and_tangent: this law supports no tangent.");
+  }
+
   /// Optional rollback/commit hooks for adaptive time-stepping & stateful constitutive laws.
   virtual void save_internal_state() {}
   virtual void restore_internal_state() {}
@@ -81,9 +97,54 @@ class MechanicsLocalLaw {
 using MechanicsLocalLawFactory =
     std::function<std::unique_ptr<MechanicsLocalLaw>(const StructuredGridSpec&)>;
 
+/// Per-component macroscopic boundary condition type in TFEL order (xx, yy, zz, xy, xz, yz).
+enum class MacroComponentBC { Strain, Stress };
+
+/// Mixed macroscopic strain/stress boundary condition specification.
+struct MacroLoad {
+  std::array<MacroComponentBC, 6> bc{MacroComponentBC::Strain, MacroComponentBC::Strain,
+                                     MacroComponentBC::Strain, MacroComponentBC::Strain,
+                                     MacroComponentBC::Strain, MacroComponentBC::Strain};
+  std::array<double, 6> target{0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+
+  static MacroLoad strain(const std::array<double, 6>& E) {
+    MacroLoad load;
+    load.target = E;
+    return load;
+  }
+
+  static MacroLoad stress(const std::array<double, 6>& Sigma) {
+    MacroLoad load;
+    load.bc.fill(MacroComponentBC::Stress);
+    load.target = Sigma;
+    return load;
+  }
+
+  static MacroLoad mixed(const std::array<MacroComponentBC, 6>& bc_in,
+                         const std::array<double, 6>& target_in) {
+    MacroLoad load;
+    load.bc = bc_in;
+    load.target = target_in;
+    return load;
+  }
+};
+
+/// Options controlling matrix-free Newton-Krylov mechanics solves.
+struct MechanicsNewtonOptions {
+  double krylov_rtol{1.0e-4};
+  int krylov_max_iter{60};
+  int krylov_restart{30};
+  bool use_line_search{true};
+  double armijo_c1{1.0e-4};
+  int max_backtracks{8};
+};
+
 /// Options controlling one steady FFT mechanics solve.
 struct MechanicsSolveOptions {
   std::array<double, 6> macro_strain{0.0, 0.0, 0.0, 0.0, 0.0, 0.0};  ///< TFEL (xx,yy,zz,xy,xz,yz)
+  std::optional<MacroLoad> macro_load;  ///< When set, overrides macro_strain with mixed/stress BCs
+  std::string solver_type{"fixed_point"};  ///< "fixed_point" | "newton"
+  MechanicsNewtonOptions newton;
   int max_iter{500};
   double eta_tol{1.0e-8};
   bool warm_start{true};
@@ -127,6 +188,7 @@ class MechanicsCellEngine {
 /// Options controlling one steady FFT thermal homogenization/cell solve.
 struct ThermalSolveOptions {
   bool sweep_unit_loads{true};
+  /// Load used for the exported fields and mean current, with or without a sweep.
   std::array<double, 3> macro_gradient{1.0, 0.0, 0.0};
   int max_iter{2000};
   double eta_tol{1.0e-10};
@@ -141,8 +203,10 @@ struct ThermalSolveResult {
   bool converged{false};
   int iterations{0};
   double residual{0.0};
-  std::array<double, 9> lambda_star{};  ///< Row-major 3x3 effective conductivity (d x d active)
-  std::array<double, 3> mean_current{};
+  /// Row-major 3x3 effective conductivity (d x d active); valid only if available.
+  std::array<double, 9> lambda_star{};
+  std::array<double, 3> mean_current{};  ///< Mean of +K grad(T) under macro_gradient.
+  bool has_lambda_star{false};
 };
 
 /// Backend-independent interface for a distributed steady scalar FFT thermal solver.
@@ -158,6 +222,9 @@ class ThermalCellEngine {
   virtual ThermalSolveResult solve(const ThermalSolveOptions& opts) = 0;
 
   virtual std::span<const double> gradient_slab(int axis) const = 0;
+  /// Constitutive current +K grad(T), the negative of physical Fourier heat flux.
+  /// Alouette's scalar components are sampled on the positive-axis voxel faces,
+  /// not at voxel centers.
   virtual std::span<const double> flux_slab(int axis) const = 0;
 };
 
@@ -180,6 +247,12 @@ class SpectralPdeEngine {
   virtual std::span<double> mutable_field_slab(int field) = 0;
   virtual std::span<const double> field_slab(int field) const = 0;
 
+  /// Finalize internal spectral state after initial slabs (and aux slabs) are populated.
+  virtual void finalize_initial_state() {}
+
+  /// Slab exported back to MFEM (defaults to field_slab; may return recovered mu for GP species).
+  virtual std::span<const double> export_field_slab(int field) const { return field_slab(field); }
+
   virtual void set_auxiliary_slabs(const std::vector<std::span<const double>>& aux_slabs) = 0;
   virtual void set_time(double t) = 0;
   virtual double time() const = 0;
@@ -188,6 +261,12 @@ class SpectralPdeEngine {
   virtual void step(double dt, int substeps) = 0;
 
   virtual SpectralStepDiagnostics diagnostics() const = 0;
+
+  /// Step diagnostics with optional energy/Lyapunov evaluation (skipped when false).
+  virtual SpectralStepDiagnostics step_diagnostics(bool include_lyapunov) const {
+    (void)include_lyapunov;
+    return diagnostics();
+  }
 
   virtual void save_internal_state() = 0;
   virtual void restore_internal_state() = 0;

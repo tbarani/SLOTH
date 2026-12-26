@@ -50,7 +50,6 @@ int main(int argc, char* argv[]) {
   // Profiling start
   Profiling::getInstance().enable();
   //---------------------------------------
-  Sloth::FFT::RuntimeGuard fft_guard;
 
   auto read_csv_column = [](const std::string& path,
                             const std::string& header_match) -> std::vector<double> {
@@ -279,7 +278,6 @@ int main(int argc, char* argv[]) {
   //---------------------------------------
   // Finalize FFT runtime and MPI
   //---------------------------------------
-  Sloth::FFT::finalize_runtime();
   MPI_Finalize();
   return ok ? 0 : 1;
 }

@@ -27,16 +27,71 @@
 
 #include <mpi.h>
 
+#include <algorithm>
+#include <cstdint>
 #include <cstdlib>
+#include <functional>
+#include <mutex>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "Utils/UtilsForDebug.hpp"
+#include "alouette/core/BuildInfo.h"
 #include "alouette/core/Runtime.h"
 
 namespace Sloth::FFT {
 namespace runtime_detail {
 int g_guard_depth = 0;
+bool g_owns_runtime = false;
+bool g_guard_initialized_runtime = false;
+std::mutex g_hooks_mutex;
+std::uint64_t g_next_hook_id = 1;
+std::vector<std::pair<std::uint64_t, std::function<void()>>> g_hooks;
+int g_mpi_self_keyval = MPI_KEYVAL_INVALID;
+bool g_mpi_self_attached = false;
+
+void run_teardown_hooks() {
+  for (;;) {
+    std::function<void()> hook;
+    {
+      std::lock_guard<std::mutex> lock(g_hooks_mutex);
+      if (g_hooks.empty()) break;
+      hook = std::move(g_hooks.back().second);
+      g_hooks.pop_back();
+    }
+    if (hook) hook();
+  }
+}
+
+void shutdown() {
+  run_teardown_hooks();
+  if (g_owns_runtime) {
+    alouette::Runtime::finalize();
+    g_owns_runtime = false;
+  }
+}
+
+int mpi_comm_self_delete_fn(MPI_Comm, int, void*, void*) noexcept {
+  g_mpi_self_attached = false;
+  try {
+    shutdown();
+  } catch (...) {
+    return MPI_ERR_OTHER;
+  }
+  return MPI_SUCCESS;
+}
+
+void attach_mpi_finalize_hook() {
+  if (g_mpi_self_attached) return;
+  if (g_mpi_self_keyval == MPI_KEYVAL_INVALID) {
+    MPI_Comm_create_keyval(MPI_COMM_NULL_COPY_FN, mpi_comm_self_delete_fn, &g_mpi_self_keyval,
+                           nullptr);
+  }
+  MPI_Comm_set_attr(MPI_COMM_SELF, g_mpi_self_keyval, nullptr);
+  g_mpi_self_attached = true;
+}
 
 void warn_if_multi_rank_omp() {
   int size = 1;
@@ -67,7 +122,9 @@ void ensure_runtime_initialized() {
   if (!alouette::Runtime::usable()) {
     runtime_detail::warn_if_multi_rank_omp();
     alouette::Runtime::init();
+    runtime_detail::g_owns_runtime = true;
   }
+  runtime_detail::attach_mpi_finalize_hook();
 }
 
 void finalize_runtime() {
@@ -78,27 +135,52 @@ void finalize_runtime() {
         "Sloth::FFT::finalize_runtime: called after MPI_Finalize(); finalize the FFT runtime "
         "strictly before tearing down MPI.");
   }
-  alouette::Runtime::finalize();
+  runtime_detail::shutdown();
 }
 
 bool runtime_usable() { return alouette::Runtime::usable(); }
 
+std::string backend_build_info() { return alouette::buildInfoJson(); }
+
+std::uint64_t register_teardown_hook(std::function<void()> hook) {
+  std::lock_guard<std::mutex> lock(runtime_detail::g_hooks_mutex);
+  const std::uint64_t id = runtime_detail::g_next_hook_id++;
+  runtime_detail::g_hooks.emplace_back(id, std::move(hook));
+  return id;
+}
+
+void unregister_teardown_hook(std::uint64_t id) {
+  std::lock_guard<std::mutex> lock(runtime_detail::g_hooks_mutex);
+  auto& hooks = runtime_detail::g_hooks;
+  hooks.erase(std::remove_if(hooks.begin(), hooks.end(),
+                             [id](const auto& entry) { return entry.first == id; }),
+              hooks.end());
+}
+
 RuntimeGuard::RuntimeGuard() {
+  const bool already_up = runtime_usable();
   ensure_runtime_initialized();
-  ++runtime_detail::g_guard_depth;
+  if (++runtime_detail::g_guard_depth == 1) {
+    runtime_detail::g_guard_initialized_runtime = !already_up;
+  }
 }
 
 RuntimeGuard::~RuntimeGuard() {
   if (runtime_detail::g_guard_depth > 0) {
     --runtime_detail::g_guard_depth;
   }
-  if (runtime_detail::g_guard_depth == 0) {
+  if (runtime_detail::g_guard_depth == 0 && runtime_detail::g_guard_initialized_runtime) {
+    // Kokkos shutdown is terminal. A surviving engine still needs the runtime.
+    {
+      std::lock_guard<std::mutex> lock(runtime_detail::g_hooks_mutex);
+      if (!runtime_detail::g_hooks.empty()) return;
+    }
     int mpi_done = 0;
     MPI_Finalized(&mpi_done);
     if (mpi_done == 0) {
-      alouette::Runtime::finalize();
+      runtime_detail::shutdown();
     }
   }
 }
 
-}  // namespace runtime_detail Sloth::FFT
+}  // namespace Sloth::FFT

@@ -123,6 +123,7 @@ class SlothBaseCoefficient {
   double get_time() const;
   void set_time_step(double dt);
   bool uses_coordinates() const;
+  bool is_time_independent() const;
   bool is_single_variable() const;
   void set_coordinates(std::span<const double> x);
 
@@ -135,14 +136,20 @@ class SlothBaseCoefficient {
   bool has_batch() const;
   // Number of variables declared (evaluation structure if has_batch())
   int batch_nb_variables() const;
+  // Number of auxiliary variables declared for eval_batch, 0 if none or undeclared
+  int batch_nb_auxiliary_variables() const;
 
   // Variational coefficient: energy density f(u, grad u) (see FunctionCoefficient)
   bool is_variational() const;
   int variational_dimension() const;
   int variational_nb_variables() const;
+  int variational_nb_explicit_variables() const;
+  int variational_nb_auxiliary_variables() const;
   bool uses_explicit_gradients() const;
   bool uses_auxiliary_gradients() const;
   bool is_isotropic() const;
+  bool has_constant_isotropic_kappa() const;
+  const FunctionCoefficient* raw_function() const { return this->coefficient_.get(); }
   bool eval_variational_batch(const int npts, const mfem::Vector& values,
                               const mfem::Vector& explicit_values,
                               const mfem::Vector& auxiliary_values, const mfem::Vector& gradients,

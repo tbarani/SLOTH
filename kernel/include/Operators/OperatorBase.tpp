@@ -1108,6 +1108,18 @@ SlothNLFormIntegrator<Variables<T, DIM>>* OperatorBase<T, DIM>::get_rhs_integrat
       return new physics::FourierIntegrator<VARS>(this->geometry_, dt, vun, vauxn, all_params,
                                                   this->auxvariables_, this->coefficients_);
     }
+    case Integrators::AnisotropicFourier: {
+      if constexpr (DIM == 2) {
+        return new physics::AnisotropicFourier2DIntegrator<VARS>(
+            this->geometry_, dt, vun, vauxn, all_params, this->auxvariables_, this->coefficients_);
+      } else if constexpr (DIM == 3) {
+        return new physics::AnisotropicFourier3DIntegrator<VARS>(
+            this->geometry_, dt, vun, vauxn, all_params, this->auxvariables_, this->coefficients_);
+      } else {
+        MFEM_ABORT("AnisotropicFourier integrator requires spatial dimension 2 or 3.");
+        return nullptr;
+      }
+    }
     case Integrators::CahnHilliard: {
       // Variational FreeEnergy of block 0 -> CahnHilliardVariational
       return weak_form::make_integrator<VARS, physics::CahnHilliardVariational,

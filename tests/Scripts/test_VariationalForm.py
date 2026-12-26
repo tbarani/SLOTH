@@ -409,5 +409,62 @@ class TestCommandLine(unittest.TestCase):
         # value of kappa (written by SymPy: format independent check)
         self.assertRegex(header, r"out\.d2f_dgrad2_isotropic\[0\] = prefactor_ \* \([^;]*kappa[^;]*\);")
 
+    def test_has_constant_isotropic_kappa(self):
+        # Strictly constant kappa
+        f_const = form("0.5*kappa*dot(grad(phi), grad(phi)) + phi**2*(1-phi)**2",
+                       constants="(kappa:0.15)")
+        self.assertTrue(f_const.has_constant_isotropic_kappa())
+
+        # Coordinate-dependent kappa(x)
+        f_coord = form("0.5*k0*(1 + 0.5*cos(2*pi*x))*dot(grad(phi), grad(phi))",
+                       constants="(k0:0.15)", coordinates="x,y")
+        self.assertIsNotNone(f_coord.isotropic_coefficients())
+        self.assertFalse(f_coord.has_constant_isotropic_kappa(["x", "y"]))
+
+        # Auxiliary-dependent kappa(T)
+        f_aux = form("0.5*(1 + T**2)*dot(grad(phi), grad(phi))",
+                     auxiliary_variables="T")
+        self.assertIsNotNone(f_aux.isotropic_coefficients())
+        self.assertFalse(f_aux.has_constant_isotropic_kappa(["T"]))
+
+        # Constant kappa with auxiliary-dependent bulk energy W(phi, T)
+        f_aux_bulk = form("0.5*kappa*dot(grad(phi), grad(phi)) + (1 + T)*phi**2",
+                          auxiliary_variables="T", constants="(kappa:0.15)")
+        self.assertTrue(f_aux_bulk.has_constant_isotropic_kappa(["T"]))
+
+        # Time-dependent kappa(t)
+        f_time = form("0.5*(1 + t)*dot(grad(phi), grad(phi))", constants="(t:T)")
+        self.assertIsNotNone(f_time.isotropic_coefficients())
+        self.assertFalse(f_time.has_constant_isotropic_kappa(["t"]))
+
+        # Variable-dependent kappa(phi)
+        f_var = form("0.5*(1 + phi)*dot(grad(phi), grad(phi))")
+        self.assertIsNone(f_var.isotropic_coefficients())
+        self.assertFalse(f_var.has_constant_isotropic_kappa())
+
+        # Anisotropic tensor
+        f_aniso = form(f"0.5*(W0*{ANISOTROPY})**2*dot(grad(phi), grad(phi))",
+                       constants="(W0:1.0),(e4:0.05)")
+        self.assertFalse(f_aniso.has_constant_isotropic_kappa())
+
+        # Codegen emits has_constant_isotropic_kappa() and is_time_independent()
+        items = [
+            dict(coefficient("0.5*kappa*dot(grad(phi), grad(phi)) + (1 + T)*phi**2",
+                             auxiliary_variables="T", constants="(kappa:0.15)"),
+                 class_name="ConstKappaAux"),
+            dict(coefficient("0.5*(1 + x)*dot(grad(phi), grad(phi))",
+                             coordinates="x,y"),
+                 class_name="VarKappaCoord"),
+            dict(coefficient("0.5*(1 + t)*dot(grad(phi), grad(phi))",
+                             constants="(t:T)"),
+                 class_name="VarKappaTime"),
+        ]
+        result = self.run_script(items=items)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        header = result.header
+        self.assertEqual(header.count("bool has_constant_isotropic_kappa() const final { return true; }"), 1)
+        self.assertEqual(header.count("bool is_time_independent() const final { return true; }"), 2)
+        self.assertIn("int variational_nb_auxiliary_variables() const final { return 1; }", header)
+
 if __name__ == "__main__":
     unittest.main()

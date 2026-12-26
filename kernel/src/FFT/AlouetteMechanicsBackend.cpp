@@ -93,6 +93,42 @@ class AlouetteLocalLawBridge final : public LocalLaw {
     law_.compute_stress(strain_views, stress_views);
   }
 
+  bool supportsTangent() const override { return law_.supports_tangent(); }
+
+  void stressAndTangent(const std::vector<Field<double>>& strain,
+                        std::vector<Field<double>>& sigma,
+                        std::vector<Field<double>>& tangent) override {
+    constexpr int kTangentComponents = kStrainComponents * kStrainComponents;
+    if (static_cast<int>(strain.size()) != kStrainComponents ||
+        static_cast<int>(sigma.size()) != kStrainComponents) {
+      throw std::invalid_argument(
+          "AlouetteLocalLawBridge::stressAndTangent: expected 6 strain/stress components.");
+    }
+    const int nx = strain[0].extent(0);
+    const int ny = strain[0].extent(1);
+    const int nz = strain[0].extent(2);
+    if (static_cast<int>(tangent.size()) != kTangentComponents) {
+      tangent.clear();
+      tangent.reserve(kTangentComponents);
+      for (int k = 0; k < kTangentComponents; ++k) {
+        tangent.emplace_back("tangent_" + std::to_string(k), nx, ny, nz);
+      }
+    }
+    std::array<std::span<const double>, kStrainComponents> strain_views{};
+    std::array<std::span<double>, kStrainComponents> stress_views{};
+    std::array<std::span<double>, kTangentComponents> tangent_views{};
+    for (int c = 0; c < kStrainComponents; ++c) {
+      const auto idx = static_cast<std::size_t>(c);
+      strain_views[idx] = std::span<const double>(strain[idx].data(), strain[idx].size());
+      stress_views[idx] = std::span<double>(sigma[idx].data(), sigma[idx].size());
+    }
+    for (int k = 0; k < kTangentComponents; ++k) {
+      const auto idx = static_cast<std::size_t>(k);
+      tangent_views[idx] = std::span<double>(tangent[idx].data(), tangent[idx].size());
+    }
+    law_.compute_stress_and_tangent(strain_views, stress_views, tangent_views);
+  }
+
  private:
   MechanicsLocalLaw& law_;
 };
@@ -102,7 +138,6 @@ class AlouetteMechanicsEngine final : public MechanicsCellEngine {
   AlouetteMechanicsEngine(MPI_Comm comm, const AlouetteMechanicsConfig& config)
       : comm_(comm), config_(config) {
     ensure_runtime_initialized();
-
     const FftKind fft_kind = config_.r2c ? FftKind::R2C : FftKind::C2C;
     const GreenOperatorKind green = parse_mech_green_op(config_.green_operator);
 
@@ -145,7 +180,24 @@ class AlouetteMechanicsEngine final : public MechanicsCellEngine {
                                                  spec_.lz);
     cell_ = std::make_unique<MechanicsCell>(grid, opaque_comm(), *law_bridge_, green, lref, mref,
                                             config_.use_anderson, fft_kind);
+    if (cell_->localLow() != spec_.local_low || cell_->localHigh() != spec_.local_high) {
+      throw std::runtime_error(
+          "AlouetteMechanicsBackend: MechanicsCell slab box does not match probed heFFTe box.");
+    }
     saved_strain_.assign(kStrainComponents, std::vector<double>(spec_.local_size(), 0.0));
+    // Publish this only after every fallible construction step has succeeded.
+    teardown_id_ = register_teardown_hook([this]() {
+      cell_.reset();
+      law_bridge_.reset();
+      local_law_.reset();
+    });
+  }
+
+  ~AlouetteMechanicsEngine() override {
+    if (teardown_id_ != 0) {
+      unregister_teardown_hook(teardown_id_);
+      teardown_id_ = 0;
+    }
   }
 
   const StructuredGridSpec& grid_spec() const override { return spec_; }
@@ -168,10 +220,38 @@ class AlouetteMechanicsEngine final : public MechanicsCellEngine {
   }
 
   MechanicsSolveResult solve(const MechanicsSolveOptions& opts) override {
-    const bool reset = !(opts.warm_start && has_solved_);
-    cell_->setMacroStrain(opts.macro_strain, reset);
+    if (opts.macro_load.has_value()) {
+      alouette::homogenization::mechanics::MacroLoad alouette_load;
+      for (int c = 0; c < kStrainComponents; ++c) {
+        const auto idx = static_cast<std::size_t>(c);
+        alouette_load.bc[idx] =
+            (opts.macro_load->bc[idx] == MacroComponentBC::Stress)
+                ? alouette::homogenization::mechanics::ComponentBC::Stress
+                : alouette::homogenization::mechanics::ComponentBC::Strain;
+        alouette_load.target[idx] = opts.macro_load->target[idx];
+      }
+      cell_->setMacroLoad(alouette_load);
+    } else {
+      const bool reset = !(opts.warm_start && has_solved_);
+      cell_->setMacroStrain(opts.macro_strain, reset);
+    }
+
     MechanicsSolveResult res;
-    res.converged = cell_->solve(opts.max_iter, opts.eta_tol);
+    if (opts.solver_type == "newton") {
+      alouette::homogenization::mechanics::NewtonOptions nopts;
+      nopts.krylov_rtol = opts.newton.krylov_rtol;
+      nopts.krylov_max_iter = opts.newton.krylov_max_iter;
+      nopts.krylov_restart = opts.newton.krylov_restart;
+      nopts.use_line_search = opts.newton.use_line_search;
+      nopts.armijo_c1 = opts.newton.armijo_c1;
+      nopts.max_backtracks = opts.newton.max_backtracks;
+      res.converged = cell_->solveNewton(opts.max_iter, opts.eta_tol, nopts);
+    } else if (opts.solver_type == "fixed_point" || opts.solver_type.empty()) {
+      res.converged = cell_->solve(opts.max_iter, opts.eta_tol);
+    } else {
+      throw std::invalid_argument("AlouetteMechanicsBackend: unknown solver_type '" +
+                                  opts.solver_type + "' (expected 'fixed_point' or 'newton').");
+    }
     res.iterations = cell_->iterations();
     res.residual = cell_->residual();
     for (int a = 0; a < kStrainComponents; ++a) {
@@ -234,6 +314,7 @@ class AlouetteMechanicsEngine final : public MechanicsCellEngine {
   bool has_solved_{false};
   bool saved_has_solved_{false};
   std::vector<std::vector<double>> saved_strain_;
+  std::uint64_t teardown_id_{0};
 };
 
 }  // namespace mechanics_detail

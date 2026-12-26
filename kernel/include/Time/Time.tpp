@@ -430,6 +430,8 @@ std::optional<std::string> TimeDiscretization<Args...>::try_time_step(const int&
     return std::string(failure.what());
   }
   this->update();
+  // All couplings succeeded. Leave the rollback checkpoint untouched on rejected attempts.
+  this->for_each_coupling([](auto& coupling) { coupling.commit_state(); });
   return std::nullopt;
 }
 

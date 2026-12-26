@@ -609,7 +609,7 @@ def write_coordinates_check(f, coord_vars, class_name):
 
 
 def write_class_using_eval(cpp_file, class_name, list_expr, n, coord_vars,
-                           is_conditional_expression):
+                           is_conditional_expression, is_time_independent=False):
     """
     Write the class <class_name>: F(), GradientF() and HessianF() call the evaluation structure
     <class_name>Eval (written before the class), which holds the expressions.
@@ -655,8 +655,11 @@ def write_class_using_eval(cpp_file, class_name, list_expr, n, coord_vars,
         f.write("  }\n")
         f.write("  bool has_batch() const final { return true; }\n")
         f.write(f"  int batch_nb_variables() const final {{ return {class_name}Eval::nb_variables; }}\n")
+        f.write(f"  int batch_nb_auxiliary_variables() const final {{ return {class_name}Eval::nb_auxiliary_variables; }}\n")
         if coord_vars:
             f.write("  bool uses_coordinates() const final { return true; }\n")
+        if is_time_independent:
+            f.write("  bool is_time_independent() const final { return true; }\n")
         f.write("};\n\n")
 
         # F
@@ -707,7 +710,7 @@ def write_class_with_expressions(cpp_file, class_name, list_expr, list_gradient,
                                  spvars, n, explicit_vars, auxiliary_vars, dict_constants,
                                  coord_vars, has_explicit_variables, has_auxiliary_variables,
                                  has_constants, has_coordinates, is_gradient_coefficient,
-                                 is_conditional_expression):
+                                 is_conditional_expression, is_time_independent=False):
     """
     Write the class <class_name> holding its own expressions in F(), GradientF() and HessianF().
     Used when the evaluation structure <class_name>Eval is not generated (gradient expressions,
@@ -731,6 +734,8 @@ def write_class_with_expressions(cpp_file, class_name, list_expr, list_gradient,
         f.write(f"  virtual ~{class_name}() = default;\n")
         if has_coordinates:
             f.write("  bool uses_coordinates() const final { return true; }\n")
+        if is_time_independent:
+            f.write("  bool is_time_independent() const final { return true; }\n")
         f.write("};\n\n")
 
 
@@ -1225,9 +1230,12 @@ def generate_class_with_functions(list_expr_str1, var_names, explicit_var_names,
                                            dict_constants if has_constants else {}, coord_vars,
                                            is_conditional_expression, parsed_bounds)
 
+    uses_time = has_constants and any(v == "this->time_" for v in dict_constants.values())
+    is_time_independent = not uses_time
+
     if eval_generated:
         write_class_using_eval(cpp_file, class_name, list_expr, n, coord_vars,
-                               is_conditional_expression)
+                               is_conditional_expression, is_time_independent)
     else:
         write_class_with_expressions(cpp_file, class_name, list_expr, list_gradient, list_hessian,
                                      spvars, n,
@@ -1236,7 +1244,7 @@ def generate_class_with_functions(list_expr_str1, var_names, explicit_var_names,
                                      dict_constants if has_constants else {}, coord_vars,
                                      has_explicit_variables, has_auxiliary_variables,
                                      has_constants, has_coordinates, is_gradient_coefficient,
-                                     is_conditional_expression)
+                                     is_conditional_expression, is_time_independent)
 
     logging.info(f"Class {class_name} generated in {cpp_file}")
 
@@ -1388,7 +1396,8 @@ def write_variational_eval_struct(f, spec, form, explicit, auxiliary, dict_const
     f.write("};\n\n")
 
 
-def write_variational_class(f, spec, form, explicit, auxiliary, coord_vars, isotropic=False):
+def write_variational_class(f, spec, form, explicit, auxiliary, coord_vars, isotropic=False,
+                            const_isotropic=False, is_time_independent=False):
     """
     Write the class <class_name> of a variational coefficient, evaluated with the structure
     <class_name>VariationalEval by eval_variational_batch.
@@ -1428,12 +1437,18 @@ def write_variational_class(f, spec, form, explicit, auxiliary, coord_vars, isot
     f.write("  bool is_variational() const final { return true; }\n")
     f.write(f"  int variational_dimension() const final {{ return {form.dimension}; }}\n")
     f.write(f"  int variational_nb_variables() const final {{ return {form.nb_variables}; }}\n")
+    f.write(f"  int variational_nb_explicit_variables() const final {{ return {len(explicit)}; }}\n")
+    f.write(f"  int variational_nb_auxiliary_variables() const final {{ return {len(auxiliary)}; }}\n")
     f.write(f"  bool uses_explicit_gradients() const final {{ return {str(uses_explicit).lower()}; }}\n")
     f.write(f"  bool uses_auxiliary_gradients() const final {{ return {str(uses_auxiliary).lower()}; }}\n")
     if coord_vars:
         f.write("  bool uses_coordinates() const final { return true; }\n")
     if isotropic:
         f.write("  bool is_isotropic() const final { return true; }\n")
+    if const_isotropic:
+        f.write("  bool has_constant_isotropic_kappa() const final { return true; }\n")
+    if is_time_independent:
+        f.write("  bool is_time_independent() const final { return true; }\n")
     f.write("  bool eval_variational_batch(const int npts, const mfem::Vector& values,\n")
     f.write("                              const mfem::Vector& explicit_values,\n")
     f.write("                              const mfem::Vector& auxiliary_values,\n")
@@ -1494,8 +1509,12 @@ def generate_variational_class(spec):
     constant_names = [k for k, v in dict_constants.items() if v != "this->time_"]
     bounds = get_bounds(spec.bounds, parser.variables + explicit + auxiliary, constant_names,
                         class_name)
+    time_constants = [k for k, v in dict_constants.items() if v == "this->time_"]
+    is_time_independent = not bool(time_constants)
+    varying_names = list(explicit) + list(auxiliary) + list(coord_vars) + time_constants
     form = variational_form_of(spec)
     isotropic = form.isotropic_coefficients()
+    const_iso = form.has_constant_isotropic_kappa(varying_names)
 
     cpp_file = f"{spec.output_file}.hpp"
     if not Path(cpp_file).resolve().exists():
@@ -1504,7 +1523,7 @@ def generate_variational_class(spec):
         write_variational_eval_struct(f, spec, form, explicit, auxiliary, dict_constants,
                                       coord_vars, bounds, isotropic)
         write_variational_class(f, spec, form, explicit, auxiliary, coord_vars,
-                                isotropic is not None)
+                                isotropic is not None, const_iso, is_time_independent)
     logging.info(f"Variational class {class_name} generated in {cpp_file}")
 
 

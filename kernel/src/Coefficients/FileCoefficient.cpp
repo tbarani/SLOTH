@@ -89,6 +89,10 @@ const std::array<double, 2>& FileCoefficient::axis_center() const { return cente
  */
 int FileCoefficient::input_dim() const { return field_->input_dim(); }
 
+bool FileCoefficient::is_time_independent() const {
+  return this->field_ != nullptr && this->field_->is_time_independent();
+}
+
 /**
  * @brief Value of the coefficient as a FunctionCoefficient function.
  *

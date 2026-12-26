@@ -43,6 +43,9 @@
  *   "psi" | "psi_plus" | "sigma_h" | "tr_eps" |
  *   "sigma_xx" | "sigma_yy" | "sigma_zz" | "sigma_xy" | "sigma_xz" | "sigma_yz" |
  *   "eps_xx"   | "eps_yy"   | "eps_zz"   | "eps_xy"   | "eps_xz"   | "eps_yz".
+ * Energy outputs are limited to the built-in isotropic law without eigenstrain.
+ * The split computes tensile energy from strain and undegraded moduli only;
+ * the unsplit half stress-strain product additionally requires zero prestress.
  *
  * Auxiliary variables (phase fields, chemical potentials, temperature, ...) are transferred from
  * SLOTH's ParMesh to the FFT pencil slab via MeshGridTransfer before each solve.
@@ -62,11 +65,24 @@ class FFTMechanicsProblem : public ProblemBase<VAR, PST> {
                       const std::vector<Coefficients>& coeffs, PST& pst, Args&&... auxvariables);
 
   template <PbVar<VAR>... Args>
+  FFTMechanicsProblem(const Parameters& params, VAR& variables,
+                      const std::vector<Coefficients>& coeffs, PST& pst, Args&&... auxvariables);
+
+  template <PbVar<VAR>... Args>
   FFTMechanicsProblem(const std::string& name, const Parameters& params, VAR& variables,
                       const std::vector<Coefficients>& coeffs, Args&&... auxvariables);
 
   template <PbVar<VAR>... Args>
+  FFTMechanicsProblem(const Parameters& params, VAR& variables,
+                      const std::vector<Coefficients>& coeffs, Args&&... auxvariables);
+
+  template <PbVar<VAR>... Args>
   FFTMechanicsProblem(const std::string& name, const Parameters& params, VAR& variables,
+                      const std::vector<Coefficients>& coeffs, Convergence& convergence, PST& pst,
+                      Args&&... auxvariables);
+
+  template <PbVar<VAR>... Args>
+  FFTMechanicsProblem(const Parameters& params, VAR& variables,
                       const std::vector<Coefficients>& coeffs, Convergence& convergence, PST& pst,
                       Args&&... auxvariables);
 
@@ -102,6 +118,7 @@ class FFTMechanicsProblem : public ProblemBase<VAR, PST> {
  protected:
   void save_time_scheme_state() override;
   void restore_time_scheme_state() override;
+  void commit_time_scheme_state() override;
 
  private:
   struct Impl;

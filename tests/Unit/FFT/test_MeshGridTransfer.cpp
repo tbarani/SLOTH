@@ -28,6 +28,7 @@
 #include <mpi.h>
 
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <vector>
 
@@ -180,6 +181,94 @@ TEST_CASE("MeshGridTransfer: 3D aligned Cartesian fast path & lumped L2", "[FFT]
   mfem::ParGridFunction gf_out(&fes);
   transfer.fft_to_fem(slab, gf_out);
   REQUIRE(gf_out.ComputeL2Error(fc) < 0.25);
+}
+
+TEST_CASE("MeshGridTransfer: Q2 subvoxel samples are independent of partition", "[FFT][Transfer]") {
+  using namespace Sloth::FFT;
+  MPI_Comm comm = MPI_COMM_WORLD;
+  int ranks = 1;
+  MPI_Comm_size(comm, &ranks);
+  const auto spec = make_slab_spec(comm, 2, 8, 4 * ranks, 1, 1.0, 1.0, 1.0);
+  auto aligned = make_aligned_periodic_parmesh(comm, spec, false);
+  auto serial = mfem::Mesh::MakeCartesian2D(spec.nx, spec.ny, mfem::Element::QUADRILATERAL,
+                                            false, spec.lx, spec.ly, false);
+  std::vector<int> partition(serial.GetNE());
+  for (int e = 0; e < serial.GetNE(); ++e) {
+    partition[e] = ranks - 1 - e / (4 * spec.nx);
+  }
+  mfem::ParMesh repartitioned(comm, serial, partition.data());
+
+  mfem::H1_FECollection q1(1, 2), q2(2, 2);
+  mfem::ParFiniteElementSpace aligned_plan(aligned.get(), &q1);
+  mfem::ParFiniteElementSpace aligned_source(aligned.get(), &q2);
+  mfem::ParFiniteElementSpace other_source(&repartitioned, &q2);
+  mfem::ParGridFunction a(&aligned_source), b(&other_source);
+  mfem::FunctionCoefficient quadratic(
+      [](const mfem::Vector& x) { return x(0) * (1.0 - x(0)); });
+  a.ProjectCoefficient(quadratic);
+  b.ProjectCoefficient(quadratic);
+  MeshGridTransfer first(comm, spec, &aligned_plan, FemToFftMode::SubVoxelAverage);
+  MeshGridTransfer second(comm, spec, &other_source, FemToFftMode::SubVoxelAverage);
+  std::vector<double> slab_a(spec.local_size()), slab_b(spec.local_size());
+  first.fem_to_fft(a, slab_a);
+  second.fem_to_fft(b, slab_b);
+  double error = 0.0;
+  for (int j = 0; j < spec.local_ny(); ++j) {
+    for (int i = 0; i < spec.local_nx(); ++i) {
+      const auto x = spec.voxel_center(i, spec.local_low[1] + j, 0)[0];
+      const double expected = x * (1.0 - x) - spec.dx() * spec.dx() / 16.0;
+      const auto idx = spec.local_index(i, j, 0);
+      error = std::max({error, std::abs(slab_a[idx] - expected), std::abs(slab_b[idx] - expected)});
+    }
+  }
+  REQUIRE(error < 1e-12);
+  REQUIRE_THROWS_AS(first.fem_to_fft(b, slab_a), std::invalid_argument);
+  REQUIRE_THROWS_AS(first.fft_to_fem(slab_a, a), std::invalid_argument);
+
+  mfem::ParFiniteElementSpace vector_space(aligned.get(), &q1, 2);
+  REQUIRE_THROWS_AS(MeshGridTransfer(comm, spec, &vector_space), std::invalid_argument);
+  REQUIRE_THROWS_AS(
+      infer_grid_params_from_mesh(Parameters(Parameter("dim", 4)), aligned.get()),
+      std::invalid_argument);
+  REQUIRE_THROWS_AS(
+      infer_grid_params_from_mesh(Parameters(Parameter("dim", 3)), aligned.get()),
+      std::invalid_argument);
+  auto invalid = spec;
+  invalid.lx = std::numeric_limits<double>::infinity();
+  REQUIRE_THROWS_AS(invalid.validate(), std::invalid_argument);
+  invalid = spec;
+  invalid.origin[0] = std::numeric_limits<double>::quiet_NaN();
+  REQUIRE_THROWS_AS(invalid.validate(), std::invalid_argument);
+}
+
+TEST_CASE("MeshGridTransfer: full subvoxel coverage and shared-face trace", "[FFT][Transfer]") {
+  using namespace Sloth::FFT;
+  MPI_Comm comm = MPI_COMM_WORLD;
+  int ranks = 1;
+  MPI_Comm_size(comm, &ranks);
+  const auto spec = make_slab_spec(comm, 2, 1, ranks, 1, 1.0, 1.0, 1.0);
+  mfem::L2_FECollection constant(0, 2);
+  const auto make_mesh = [&](double width) {
+    auto serial = mfem::Mesh::MakeCartesian2D(2, ranks, mfem::Element::QUADRILATERAL, false,
+                                              width, spec.ly, false);
+    std::vector<int> partition(serial.GetNE());
+    for (int e = 0; e < serial.GetNE(); ++e) partition[e] = ranks - 1 - e / 2;
+    return mfem::ParMesh(comm, serial, partition.data());
+  };
+  auto full = make_mesh(1.0);
+  mfem::ParFiniteElementSpace full_space(&full, &constant);
+  mfem::ParGridFunction field(&full_space);
+  mfem::FunctionCoefficient step([](const mfem::Vector& x) { return x(0) < 0.5 ? 2.0 : 7.0; });
+  field.ProjectCoefficient(step);
+  MeshGridTransfer centers(comm, spec, &full_space);
+  std::vector<double> slab(spec.local_size());
+  centers.fem_to_fft(field, slab);
+  REQUIRE(std::abs(slab.front() - 2.0) < 1e-12);
+
+  auto partial = make_mesh(0.5);
+  mfem::ParFiniteElementSpace partial_space(&partial, &constant);
+  REQUIRE_THROWS_AS(MeshGridTransfer(comm, spec, &partial_space, FemToFftMode::SubVoxelAverage),
+                    std::runtime_error);
 }
 
 TEST_CASE("MeshGridTransfer: 2D general ParMETIS & AMR sequence rebuild", "[FFT][Transfer]") {

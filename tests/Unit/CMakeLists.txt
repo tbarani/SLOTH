@@ -218,8 +218,35 @@ sloth_add_unit_test(NAME FFTLocalLaw
 
 if(SLOTH_USE_ALOUETTE)
   sloth_add_unit_test(NAME FFTRuntime
-                      SOURCES FFT/test_FFTRuntime.cpp)
+                      SOURCES FFT/test_FFTRuntime.cpp FFT/test_FFTLifecycle.cpp)
+  sloth_add_unit_test(NAME ThermalRvePool
+                      SOURCES FFT/test_ThermalRvePool.cpp)
+  sloth_add_unit_test(NAME FFTReviewChecks
+                      SOURCES FFT/test_FFTReviewChecks.cpp
+                      COEFFICIENTS_JSON FFT/FFTReviewCoefficients.json)
+  if(SLOTH_ALOUETTE_WITH_MGIS)
+    set(SLOTH_ALOUETTE_BEHAVIOURS_DIR "" CACHE PATH
+        "Alouette build behaviour fixtures (Elasticity and J2) for FFTMgis tests")
+    if(SLOTH_ALOUETTE_BEHAVIOURS_DIR)
+      set(behaviour_lib "${CMAKE_SHARED_LIBRARY_PREFIX}Behaviour${CMAKE_SHARED_LIBRARY_SUFFIX}")
+      foreach(law Elasticity J2)
+        if(NOT EXISTS "${SLOTH_ALOUETTE_BEHAVIOURS_DIR}/${law}/src/${behaviour_lib}")
+          message(FATAL_ERROR "Missing ${law}/src/${behaviour_lib} in SLOTH_ALOUETTE_BEHAVIOURS_DIR")
+        endif()
+      endforeach()
+      sloth_add_unit_test(NAME FFTMgis SOURCES FFT/test_FFTMgis.cpp)
+      target_compile_definitions(Unit_FFTMgis PRIVATE
+          SLOTH_ALOUETTE_BEHAVIOURS_DIR="${SLOTH_ALOUETTE_BEHAVIOURS_DIR}"
+          SLOTH_BEHAVIOUR_LIB="${behaviour_lib}")
+    else()
+      message(STATUS "FFTMgis tests disabled: set SLOTH_ALOUETTE_BEHAVIOURS_DIR to enable")
+    endif()
+  endif()
 endif()
+
+sloth_add_unit_test(NAME AnisotropicFourier
+                    SOURCES FFT/test_AnisotropicFourier.cpp
+                    NPROCS 1 2)
 
 # ##############################################################################
 # Coverage: see the target cc of the main CMakeLists.txt (make cc_reset,

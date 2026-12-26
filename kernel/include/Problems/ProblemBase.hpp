@@ -76,6 +76,7 @@ class ProblemBase {
   // Internal state of the time scheme (beyond the variables), saved and restored with them
   virtual void save_time_scheme_state() {}
   virtual void restore_time_scheme_state() {}
+  virtual void commit_time_scheme_state() {}
 
   Geometry geometry_ = Geometry::Cartesian;
   std::string name_{"Unnamed problem"};
@@ -183,6 +184,9 @@ class ProblemBase {
                             const std::vector<std::vector<std::string>>& unks_info) = 0;
 
   void update();
+
+  // Commit irreversible time-scheme state only once the entire coupled step is accepted.
+  void commit_state() { this->commit_time_scheme_state(); }
 
   // Rejection of a time-step: state of the Variables saved before the step and restored if the
   // step is rejected

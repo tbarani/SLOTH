@@ -26,7 +26,9 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 
 namespace Sloth::FFT {
@@ -97,9 +99,22 @@ struct StructuredGridSpec {
     if (!(lx > 0.0) || !(ly > 0.0) || (dim == 3 && !(lz > 0.0))) {
       throw std::invalid_argument("StructuredGridSpec: domain lengths must be positive.");
     }
+    const std::array<double, 3> lengths{lx, ly, lz};
+    const std::array<double, 3> spacing{dx(), dy(), dz()};
+    for (int d = 0; d < 3; ++d) {
+      if (!std::isfinite(origin[d]) || !std::isfinite(lengths[d]) ||
+          (d < dim && (!(spacing[d] > 0.0) || !std::isfinite(origin[d] + lengths[d])))) {
+        throw std::invalid_argument("StructuredGridSpec: invalid domain coordinates or spacing.");
+      }
+    }
+    const auto max_size = std::numeric_limits<std::size_t>::max();
+    if (static_cast<std::size_t>(nx) > max_size / ny / nz) {
+      throw std::invalid_argument("StructuredGridSpec: global voxel count overflows size_t.");
+    }
     if (local_low[0] < 0 || local_low[1] < 0 || local_low[2] < 0 ||
         local_high[0] >= nx || local_high[1] >= ny || local_high[2] >= nz ||
-        local_nx() <= 0 || local_ny() <= 0 || local_nz() <= 0) {
+        local_high[0] < local_low[0] || local_high[1] < local_low[1] ||
+        local_high[2] < local_low[2]) {
       throw std::invalid_argument("StructuredGridSpec: invalid local pencil bounds.");
     }
   }

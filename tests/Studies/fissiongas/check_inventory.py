@@ -11,6 +11,7 @@ Usage: python3 check_inventory.py --column rho_integral --tolerance 1e-11 file.c
 """
 import argparse
 import csv
+import math
 import sys
 
 
@@ -24,6 +25,8 @@ def drift(path, column):
     if key is None:
         sys.exit(f"{path}: no column {column}")
     inventory = [float(r[key]) for r in rows]
+    if not all(math.isfinite(value) for value in inventory):
+        sys.exit(f"{path}: non-finite inventory value in {key}")
     reference = inventory[0]
     if reference == 0.:
         sys.exit(f"{path}: zero inventory in the first row")
@@ -42,10 +45,10 @@ def main():
     failed = False
     for path in args.files:
         value, key, rows = drift(path, args.column)
-        status = "ok" if value <= args.tolerance else "FAILED"
+        status = "ok" if (math.isfinite(value) and value <= args.tolerance) else "FAILED"
         print(f"{path}: {key}, {rows} rows, relative drift {value:.2e} "
               f"(tolerance {args.tolerance:.0e}) {status}")
-        failed = failed or value > args.tolerance
+        failed = failed or not (math.isfinite(value) and value <= args.tolerance)
     return 1 if failed else 0
 
 

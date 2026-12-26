@@ -86,6 +86,7 @@ class SumCoefficient : public FunctionCoefficient {
   void set_time(double time) override;
   void set_time_step(double dt) override;
   bool uses_coordinates() const override;
+  bool is_time_independent() const override;
   bool is_single_variable() const override;
   void set_coordinates(std::span<const double> x) override;
 
@@ -94,13 +95,17 @@ class SumCoefficient : public FunctionCoefficient {
                   mfem::Vector* F, mfem::Vector* gradient, mfem::Vector* hessian) const override;
   bool has_batch() const override;
   int batch_nb_variables() const override;
+  int batch_nb_auxiliary_variables() const override;
 
   bool is_variational() const override;
   int variational_dimension() const override;
   int variational_nb_variables() const override;
+  int variational_nb_explicit_variables() const override;
+  int variational_nb_auxiliary_variables() const override;
   bool uses_explicit_gradients() const override;
   bool uses_auxiliary_gradients() const override;
   bool is_isotropic() const override;
+  bool has_constant_isotropic_kappa() const override;
   bool eval_variational_batch(const int npts, const mfem::Vector& values,
                               const mfem::Vector& explicit_values,
                               const mfem::Vector& auxiliary_values, const mfem::Vector& gradients,

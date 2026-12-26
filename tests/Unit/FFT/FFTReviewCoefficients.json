@@ -1,0 +1,69 @@
+[
+  {
+    "expression": "0.5 * (kxx * dot(grad(phi), grad(phi)) + 2.0 * kxy * grad(phi)[0] * grad(phi)[1] + (kyy - kxx) * grad(phi)[1]**2) + omega * phi**2 * (1 - phi)**2",
+    "variables": "phi",
+    "constants": "(kxx:0.20),(kyy:0.10),(kxy:0.06),(omega:1.0)",
+    "variational": true,
+    "dimension": 2,
+    "class_name": "AnisoRotatedEnergy",
+    "outputfile": "FFTReviewCoefficients"
+  },
+  {
+    "expression": "0.5 * k0 * (1.0 + 0.5 * cos(2.0 * pi * x)) * dot(grad(phi), grad(phi)) + omega * phi**2 * (1 - phi)**2",
+    "variables": "phi",
+    "coordinates": "x,y",
+    "constants": "(k0:0.20),(omega:1.0)",
+    "variational": true,
+    "dimension": 2,
+    "class_name": "VarKappaCoordEnergy",
+    "outputfile": "FFTReviewCoefficients"
+  },
+  {
+    "expression": "0.5 * kappa * dot(grad(phi), grad(phi)) + (1.0 + aux_t) * phi**2 * (1 - phi)**2",
+    "variables": "phi",
+    "auxiliary_variables": "aux_t",
+    "constants": "(kappa:0.12)",
+    "variational": true,
+    "dimension": 2,
+    "class_name": "ConstKappaAuxBulkEnergy",
+    "outputfile": "FFTReviewCoefficients"
+  },
+  {
+    "expression": "0.5 * kappa * dot(grad(phi), grad(phi)) + 0.5 * dot(grad(aux_t), grad(aux_t))",
+    "variables": "phi",
+    "auxiliary_variables": "aux_t",
+    "constants": "(kappa:0.12)",
+    "variational": true,
+    "dimension": 2,
+    "class_name": "AuxGradEnergy",
+    "outputfile": "FFTReviewCoefficients"
+  },
+  {
+    "expression": "p0 * t",
+    "variables": "",
+    "constants": "(p0:100.0),(t:T)",
+    "class_name": "TimeRampPressure",
+    "outputfile": "FFTReviewCoefficients"
+  },
+  {
+    "expression": "1.0 + t",
+    "variables": "",
+    "constants": "(t:T)",
+    "class_name": "TimeRampConductivity",
+    "outputfile": "FFTReviewCoefficients"
+  },
+  {
+    "expression": "0.25 * eta**2 * (1.0 - eta)**2 - 0.5 * (1.0 + eta) * mu**2 - 0.1 * temp * mu",
+    "variables": "eta,mu",
+    "auxiliary_variables": "temp",
+    "class_name": "NonIsothermalGpOmega",
+    "outputfile": "FFTReviewCoefficients"
+  },
+  {
+    "expression": "(1.0 + eta) * mu + 0.1 * temp",
+    "variables": "eta,mu",
+    "auxiliary_variables": "temp",
+    "class_name": "NonIsothermalGpRho",
+    "outputfile": "FFTReviewCoefficients"
+  }
+]

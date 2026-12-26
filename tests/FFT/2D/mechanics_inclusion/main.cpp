@@ -47,7 +47,6 @@ int main(int argc, char* argv[]) {
   // Profiling start
   Profiling::getInstance().enable();
   //---------------------------------------
-  Sloth::FFT::RuntimeGuard fft_guard;
 
   using namespace Sloth2D;
   bool ok = true;
@@ -354,7 +353,6 @@ int main(int argc, char* argv[]) {
   //---------------------------------------
   // Finalize FFT runtime and MPI
   //---------------------------------------
-  Sloth::FFT::finalize_runtime();
   MPI_Finalize();
   return ok ? 0 : 1;
 }

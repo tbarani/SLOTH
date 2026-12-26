@@ -27,6 +27,7 @@
 
 #include "Integrators/Physics/Advection.hpp"
 #include "Integrators/Physics/AllenCahn.hpp"
+#include "Integrators/Physics/AnisotropicFourier.hpp"
 #include "Integrators/Physics/Boundary.hpp"
 #include "Integrators/Physics/CahnHilliard.hpp"
 #include "Integrators/Physics/Diffusion.hpp"

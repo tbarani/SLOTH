@@ -403,6 +403,14 @@ bool SlothBaseCoefficient::uses_coordinates() const {
 }
 
 /**
+ * @brief True if the coefficient does not depend on time or time-step size
+ */
+bool SlothBaseCoefficient::is_time_independent() const {
+  if (this->is_scalar()) return true;
+  return this->coefficient_ != nullptr && this->coefficient_->is_time_independent();
+}
+
+/**
  * @brief True if the coefficient is a function of one variable only (see
  * FunctionCoefficient::is_single_variable)
  */
@@ -469,6 +477,16 @@ int SlothBaseCoefficient::batch_nb_variables() const {
 }
 
 /**
+ * @brief Number of auxiliary variables declared for eval_batch, 0 if none or undeclared
+ */
+int SlothBaseCoefficient::batch_nb_auxiliary_variables() const {
+  if (this->coefficient_ == nullptr || this->is_scalar() || this->is_file()) {
+    return 0;
+  }
+  return this->coefficient_->batch_nb_auxiliary_variables();
+}
+
+/**
  * @brief True if the coefficient is variational: energy density f(u, grad u), evaluated by
  * eval_variational_batch only (see FunctionCoefficient::is_variational).
  */
@@ -491,6 +509,22 @@ int SlothBaseCoefficient::variational_nb_variables() const {
 }
 
 /**
+ * @brief Number of explicit variables of a variational coefficient, 0 otherwise
+ */
+int SlothBaseCoefficient::variational_nb_explicit_variables() const {
+  return this->coefficient_ != nullptr ? this->coefficient_->variational_nb_explicit_variables()
+                                       : 0;
+}
+
+/**
+ * @brief Number of auxiliary variables of a variational coefficient, 0 otherwise
+ */
+int SlothBaseCoefficient::variational_nb_auxiliary_variables() const {
+  return this->coefficient_ != nullptr ? this->coefficient_->variational_nb_auxiliary_variables()
+                                       : 0;
+}
+
+/**
  * @brief True if a variational coefficient reads the gradients of its explicit variables
  */
 bool SlothBaseCoefficient::uses_explicit_gradients() const {
@@ -509,6 +543,14 @@ bool SlothBaseCoefficient::uses_auxiliary_gradients() const {
  */
 bool SlothBaseCoefficient::is_isotropic() const {
   return this->coefficient_ != nullptr && !this->is_scalar() && this->coefficient_->is_isotropic();
+}
+
+/**
+ * @brief True if is_isotropic() and every kappa_i is strictly constant
+ */
+bool SlothBaseCoefficient::has_constant_isotropic_kappa() const {
+  return this->coefficient_ != nullptr && !this->is_scalar() &&
+         this->coefficient_->has_constant_isotropic_kappa();
 }
 
 /**

@@ -62,12 +62,35 @@ class SpectralProblem : public ProblemBase<VAR, PST> {
                   const std::vector<Coefficients>& coeffs, PST& pst, Args&&... auxvariables);
 
   template <PbVar<VAR>... Args>
+  SpectralProblem(const Parameters& params, VAR& variables,
+                  const std::vector<Coefficients>& coeffs, PST& pst, Args&&... auxvariables);
+
+  template <PbVar<VAR>... Args>
   SpectralProblem(const std::string& name, const Parameters& params, VAR& variables,
+                  const std::vector<Coefficients>& coeffs, Args&&... auxvariables);
+
+  template <PbVar<VAR>... Args>
+  SpectralProblem(const Parameters& params, VAR& variables,
                   const std::vector<Coefficients>& coeffs, Args&&... auxvariables);
 
   template <PbVar<VAR>... Args>
   SpectralProblem(const std::string& name, const Parameters& params, VAR& variables,
                   const std::vector<Coefficients>& coeffs, Convergence& convergence, PST& pst,
+                  Args&&... auxvariables);
+
+  template <PbVar<VAR>... Args>
+  SpectralProblem(const Parameters& params, VAR& variables,
+                  const std::vector<Coefficients>& coeffs, Convergence& convergence, PST& pst,
+                  Args&&... auxvariables);
+
+  template <PbVar<VAR>... Args>
+  SpectralProblem(const std::string& name, const std::vector<std::string>& pde_kinds,
+                  const Parameters& params, VAR& variables,
+                  const std::vector<Coefficients>& coeffs, PST& pst, Args&&... auxvariables);
+
+  template <PbVar<VAR>... Args>
+  SpectralProblem(const std::vector<std::string>& pde_kinds, const Parameters& params,
+                  VAR& variables, const std::vector<Coefficients>& coeffs, PST& pst,
                   Args&&... auxvariables);
 
   template <PbVar<VAR>... Args>

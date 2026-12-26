@@ -25,6 +25,10 @@
  */
 #pragma once
 
+#include <cstdint>
+#include <functional>
+#include <string>
+
 namespace Sloth::FFT {
 
 /**
@@ -48,8 +52,25 @@ void finalize_runtime();
 bool runtime_usable();
 
 /**
- * @brief RAII scope guard that initializes the FFT backend runtime on construction
- *        and finalizes it before MPI_Finalize() when the guard leaves scope.
+ * @brief Return embedded FFT backend build/provenance JSON (safe before MPI_Init).
+ */
+std::string backend_build_info();
+
+/**
+ * @brief Register a teardown callback invoked automatically before Kokkos/Alouette finalizes
+ *        (inside MPI_Finalize via MPI_COMM_SELF attribute or in finalize_runtime()).
+ */
+std::uint64_t register_teardown_hook(std::function<void()> hook);
+
+/**
+ * @brief Unregister a previously registered teardown callback (safe from destructors).
+ */
+void unregister_teardown_hook(std::uint64_t id);
+
+/**
+ * @brief The outer guard finalizes only a runtime it initialized, and only if no
+ *        registered engines outlive it. Otherwise shutdown is left to the owner
+ *        or MPI finalization. A finalized Kokkos runtime cannot be restarted.
  */
 class RuntimeGuard {
  public:

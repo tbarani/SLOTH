@@ -93,6 +93,7 @@ class W : public FunctionCoefficient {
 
  public:
   bool is_single_variable() const override { return true; }
+  bool is_time_independent() const override { return true; }
   W() = default;
   explicit W(const double prefactor) { eval_.prefactor_ = prefactor; }
   virtual ~W() = default;
@@ -168,6 +169,7 @@ class Fw : public FunctionCoefficient {
 
  public:
   bool is_single_variable() const override { return true; }
+  bool is_time_independent() const override { return true; }
   Fw() = default;
   explicit Fw(const double prefactor) { eval_.prefactor_ = prefactor; }
   virtual ~Fw() = default;
@@ -244,6 +246,7 @@ class H : public FunctionCoefficient {
 
  public:
   bool is_single_variable() const override { return true; }
+  bool is_time_independent() const override { return true; }
   H() = default;
   explicit H(const double prefactor) { eval_.prefactor_ = prefactor; }
   virtual ~H() = default;
@@ -323,6 +326,7 @@ class Log : public FunctionCoefficient {
 
  public:
   bool is_single_variable() const override { return true; }
+  bool is_time_independent() const override { return true; }
   Log() = default;
   explicit Log(const double prefactor) { eval_.prefactor_ = prefactor; }
   virtual ~Log() = default;
@@ -362,6 +366,7 @@ class GradientEnergy : public FunctionCoefficient {
   HessianF() final;
 
  public:
+  bool is_time_independent() const override { return true; }
   GradientEnergy() : prefactor_(1.0) {}
   explicit GradientEnergy(const double prefactor) : prefactor_(prefactor) {}
   virtual ~GradientEnergy() = default;

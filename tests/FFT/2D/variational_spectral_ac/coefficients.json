@@ -1,0 +1,19 @@
+[
+    {
+        "expression": "p0 + amp * cos(2 * pi * x) * cos(2 * pi * y)",
+        "variables": "phi",
+        "coordinates": "x,y",
+        "constants": "(p0:0.5),(amp:0.25)",
+        "class_name": "InitialPhase",
+        "outputfile": "VariationalSpectralACCoefficients"
+    },
+    {
+        "expression": "0.5 * kappa * dot(grad(phi), grad(phi)) + omega * phi**2 * (1 - phi)**2",
+        "variables": "phi",
+        "constants": "(kappa:0.12),(omega:150.0)",
+        "variational": true,
+        "dimension": 2,
+        "class_name": "VariationalACEnergy",
+        "outputfile": "VariationalSpectralACCoefficients"
+    }
+]

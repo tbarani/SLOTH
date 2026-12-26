@@ -42,8 +42,10 @@
  * Output variable tags (via Variable::set_additional_information()):
  *   "flux_x" | "flux_y" | "flux_z" | "grad_x" | "grad_y" | "grad_z".
  *
- * Effective conductivity tensor entries lambda_star_ij are logged to time_specialized.csv and
- * accessible via last_result().
+ * Fields correspond to the prescribed macro-gradient. The flux tags export +K grad(T),
+ * the negative of Fourier heat flux; scalar Alouette components come from voxel faces.
+ * Effective conductivity entries are logged to time_specialized.csv only when
+ * last_result().has_lambda_star is true (a successful unit-load sweep).
  */
 template <class VAR, class PST>
 class FFTThermalProblem : public ProblemBase<VAR, PST> {
@@ -56,7 +58,15 @@ class FFTThermalProblem : public ProblemBase<VAR, PST> {
                     const std::vector<Coefficients>& coeffs, PST& pst, Args&&... auxvariables);
 
   template <PbVar<VAR>... Args>
+  FFTThermalProblem(const Parameters& params, VAR& variables,
+                    const std::vector<Coefficients>& coeffs, PST& pst, Args&&... auxvariables);
+
+  template <PbVar<VAR>... Args>
   FFTThermalProblem(const std::string& name, const Parameters& params, VAR& variables,
+                    const std::vector<Coefficients>& coeffs, Args&&... auxvariables);
+
+  template <PbVar<VAR>... Args>
+  FFTThermalProblem(const Parameters& params, VAR& variables,
                     const std::vector<Coefficients>& coeffs, Args&&... auxvariables);
 
   template <PbVar<VAR>... Args>
@@ -74,6 +84,11 @@ class FFTThermalProblem : public ProblemBase<VAR, PST> {
   void finalize() override;
 
   const Sloth::FFT::ThermalSolveResult& last_result() const;
+
+ protected:
+  void save_time_scheme_state() override;
+  void restore_time_scheme_state() override;
+  void commit_time_scheme_state() override;
 
  private:
   struct Impl;

@@ -87,11 +87,13 @@ void eval_coeff_on_slab(Coefficient& coef, const StructuredGridSpec& spec, doubl
   // Fast batch path for generated JSON coefficients
   if (nb_var > 0 && !coef.is_variational()) {
     mfem::Vector vals(static_cast<int>(npts) * nb_var);
-    vals = 0.0;
+    std::fill_n(vals.HostWrite(), npts * static_cast<std::size_t>(nb_var), 0.0);
     mfem::Vector empty;
     mfem::Vector aux_buf(static_cast<int>(npts) * naux);
     mfem::Vector coords(static_cast<int>(npts) * spec.dim);
     mfem::Vector F(static_cast<int>(npts));
+    double* h_aux = (naux > 0) ? aux_buf.HostWrite() : nullptr;
+    double* h_coords = coords.HostWrite();
 
     for (int k = 0; k < lnz; ++k) {
       const int gk = spec.local_low[2] + k;
@@ -101,11 +103,13 @@ void eval_coeff_on_slab(Coefficient& coef, const StructuredGridSpec& spec, doubl
           const int gi = spec.local_low[0] + i;
           const std::size_t q = spec.local_index(i, j, k);
           for (int a = 0; a < naux; ++a) {
-            aux_buf(static_cast<int>(q) * naux + a) = aux_slabs[static_cast<std::size_t>(a)][q];
+            h_aux[q * static_cast<std::size_t>(naux) + static_cast<std::size_t>(a)] =
+                aux_slabs[static_cast<std::size_t>(a)][q];
           }
           const auto vc = spec.voxel_center(gi, gj, gk);
           for (int d = 0; d < spec.dim; ++d) {
-            coords(static_cast<int>(q) * spec.dim + d) = vc[static_cast<std::size_t>(d)];
+            h_coords[q * static_cast<std::size_t>(spec.dim) + static_cast<std::size_t>(d)] =
+                vc[static_cast<std::size_t>(d)];
           }
         }
       }
@@ -113,7 +117,7 @@ void eval_coeff_on_slab(Coefficient& coef, const StructuredGridSpec& spec, doubl
 
     if (coef.eval_batch(static_cast<int>(npts), vals, empty, aux_buf, coords, &F, nullptr,
                         nullptr)) {
-      std::copy_n(F.GetData(), npts, out.data());
+      std::copy_n(F.HostRead(), npts, out.data());
       return;
     }
   }
@@ -319,6 +323,35 @@ void IsotropicLinearElasticLaw::compute_stress(
     s3[q] = sv3;
     s4[q] = sv4;
     s5[q] = sv5;
+  }
+}
+
+void IsotropicLinearElasticLaw::compute_stress_and_tangent(
+    const std::array<std::span<const double>, elastic_law_detail::kStrainComponents>& strain,
+    const std::array<std::span<double>, elastic_law_detail::kStrainComponents>& stress,
+    const std::array<std::span<double>, 36>& tangent) {
+  const std::size_t n = spec_.local_size();
+  for (int k = 0; k < 36; ++k) {
+    if (tangent[static_cast<std::size_t>(k)].size() != n) {
+      throw std::invalid_argument(
+          "IsotropicLinearElasticLaw::compute_stress_and_tangent: tangent slab size mismatch.");
+    }
+  }
+  compute_stress(strain, stress);
+  for (int k = 0; k < 36; ++k) {
+    std::fill_n(tangent[static_cast<std::size_t>(k)].data(), n, 0.0);
+  }
+  for (std::size_t q = 0; q < n; ++q) {
+    const double lv = lambda_[q];
+    const double two_mu = 2.0 * mu_[q];
+    for (int a = 0; a < 3; ++a) {
+      for (int b = 0; b < 3; ++b) {
+        tangent[static_cast<std::size_t>(a * 6 + b)][q] = lv + ((a == b) ? two_mu : 0.0);
+      }
+    }
+    tangent[static_cast<std::size_t>(3 * 6 + 3)][q] = two_mu;
+    tangent[static_cast<std::size_t>(4 * 6 + 4)][q] = two_mu;
+    tangent[static_cast<std::size_t>(5 * 6 + 5)][q] = two_mu;
   }
 }
 
