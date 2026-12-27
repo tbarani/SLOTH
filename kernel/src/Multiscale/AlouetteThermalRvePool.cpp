@@ -49,6 +49,10 @@
 #include "alouette/homogenization/thermal/GreenOperator.h"
 #include "alouette/homogenization/thermal/ThermalCell.h"
 #include "alouette/models/Model.h"
+#if __has_include("alouette/equations/Runtime.h")
+#include "alouette/assembly/SpectralAssembly.h"
+#include "alouette/equations/Runtime.h"
+#endif
 #include "alouette/physics/PhysicsPlugin.h"
 #include "alouette/time/StabilizedSemiImplicit.h"
 
@@ -257,6 +261,28 @@ class AlouetteThermalRvePool final : public ThermalRvePool {
               : SpectralGrid(config_.rve_nx, config_.rve_ny, config_.rve_nz, config_.rve_lx,
                              config_.rve_ly, config_.rve_lz);
       void* self_comm = to_opaque(MPI_COMM_SELF);
+      // Resolve once per pool, including ranks without local quadrature points.
+#if __has_include("alouette/equations/Runtime.h")
+      std::optional<alouette::ResolvedSystem> system;
+      if (!config_.micro_equation_system_json.empty()) {
+        if (!config_.micro_model.empty())
+          throw std::invalid_argument("Choose either micro_model or micro_equation_system_json.");
+        system.emplace(alouette::resolve(
+            alouette::equationSystemFromJson(config_.micro_equation_system_json)));
+        if (system->writeFields().size() != 1)
+          throw std::invalid_argument("ThermalRvePool requires one evolved phase field.");
+        phase_slot_ = system->fieldSlot(system->writeFields().front());
+        for (const auto& field : system->fields()) {
+          if (!field.isFrozen()) continue;
+          if (field.name != "T")
+            throw std::invalid_argument("ThermalRvePool supports only frozen temperature input T.");
+          temperature_slot_ = field.slot;
+        }
+      }
+#else
+      if (!config_.micro_equation_system_json.empty())
+        throw std::invalid_argument("micro_equation_system_json requires Alouette equations/Runtime.h");
+#endif
 
       for (std::size_t i = 0; i < n_local_points; ++i) {
         const double Tq = initial_T[i];
@@ -264,7 +290,12 @@ class AlouetteThermalRvePool final : public ThermalRvePool {
 
         auto rve = std::make_unique<RveInstance>();
         rve->global_id = global_ids[i];
-        rve->model = alouette::makePhysics(config_.micro_model);
+#if __has_include("alouette/equations/Runtime.h")
+        if (system) rve->model = alouette::assembleSpectral(*system);
+#endif
+        if (!rve->model)
+          rve->model = alouette::makePhysics(config_.micro_model.empty() ? "spinodal_ch"
+                                                                        : config_.micro_model);
         if (!rve->model) {
           throw std::runtime_error("ThermalRvePool: failed to create micro model '" +
                                    config_.micro_model + "'.");
@@ -283,7 +314,8 @@ class AlouetteThermalRvePool final : public ThermalRvePool {
                 : rve_detail::splitmix64(
                       rve_detail::splitmix64(config_.global_seed) ^
                       rve_detail::splitmix64(global_ids[i] + 0x9e3779b97f4a7c15ULL));
-        initialize_microstructure(config_, seed, rve->solver->field(0));
+        initialize_microstructure(config_, seed, rve->solver->field(phase_slot_));
+        set_temperature(*rve, Tq);
 
         rve->pf_map = std::make_unique<PhaseFieldMap>(grid, self_comm, config_.phi_phase0,
                                                       config_.phi_phase1, fft_kind_);
@@ -295,7 +327,7 @@ class AlouetteThermalRvePool final : public ThermalRvePool {
               "ThermalRvePool: phase conductivities must be strictly positive and finite.");
         }
 
-        const auto geom = rve->pf_map->compute(rve->solver->field(0));
+        const auto geom = rve->pf_map->compute(rve->solver->field(phase_slot_));
         rve->lambda_buf =
             std::make_unique<Field<double>>(rve->pf_map->scalarProperty(geom, scalar_map_, l0, l1));
         rve->cell = std::make_unique<ThermalCell>(grid, self_comm, *rve->lambda_buf, green_kind_,
@@ -330,6 +362,7 @@ class AlouetteThermalRvePool final : public ThermalRvePool {
         RveInstance& rve = *rves_[i];
         const double Tq = macro_T[i];
         validate_temperature(Tq, rve.global_id);
+        set_temperature(rve, Tq);
 
         double d_tau = dt_macro * config_.clock_scale;
         if (config_.clock_mode == ThermalClockMode::TFeedback) {
@@ -349,7 +382,7 @@ class AlouetteThermalRvePool final : public ThermalRvePool {
           rve.solver->setDt(d_tau);
           rve.solver->setSubsteps(nsub);
           rve.solver->step();
-          const auto sd = rve.solver->stateDiagnostics(0);
+          const auto sd = rve.solver->stateDiagnostics(phase_slot_);
           if (!sd.finite) {
             throw std::runtime_error("ThermalRvePool: non-finite micro phase field at global element " +
                                      std::to_string(rve.global_id));
@@ -412,6 +445,12 @@ class AlouetteThermalRvePool final : public ThermalRvePool {
   void commit_state() override {}
 
  private:
+  void set_temperature(RveInstance& rve, double temperature) const {
+    if (temperature_slot_ < 0) return;
+    auto& field = rve.solver->field(temperature_slot_);
+    std::fill_n(field.hostData(), field.size(), temperature);
+  }
+
   void validate_temperature(double T, std::uint64_t global_id) const {
     if (!std::isfinite(T) || T < config_.T_min || T > config_.T_max) {
       throw std::runtime_error("ThermalRvePool: invalid macro temperature T=" + std::to_string(T) +
@@ -427,7 +466,7 @@ class AlouetteThermalRvePool final : public ThermalRvePool {
           "ThermalRvePool: phase conductivities must be strictly positive and finite.");
     }
 
-    const Field<double>& phi = rve.solver->field(0);
+    const Field<double>& phi = rve.solver->field(phase_slot_);
     double sum_phi = 0.0;
     for (std::size_t q = 0; q < phi.size(); ++q) {
       sum_phi += phi.data()[q];
@@ -483,6 +522,8 @@ class AlouetteThermalRvePool final : public ThermalRvePool {
 
  private:
   ThermalRveConfig config_;
+  int phase_slot_{0};
+  int temperature_slot_{-1};
   ScalarMap scalar_map_{ScalarMap::HInterpolation};
   GreenOperatorKind green_kind_{GreenOperatorKind::WillotFD};
   FftKind fft_kind_{FftKind::R2C};

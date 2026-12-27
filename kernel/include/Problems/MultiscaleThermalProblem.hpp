@@ -46,6 +46,10 @@
  *
  * Optional auxiliary variable: macro temperature T (frozen accepted state when placed first in a
  * Coupling or updated before the macro Heat problem).
+ * "micro_equation_system_json" replaces "micro_model" with an inner Alouette v1
+ * model.equationSystem string. The single evolved field defines the phase map.
+ * An optional input named T receives the element temperature uniformly throughout
+ * the RVE, held fixed over the micro substeps. The equation uses micro time tau.
  *
  * Refuses loudly if the macro mesh changes sequence (AMR) after initialize().
  */

@@ -74,6 +74,11 @@ struct AlouetteSpectralConfig {
   std::string plugin_library;
   /// Optional JSON physics specification compiled via rank-0 cached JIT (compilePhysics).
   std::string physics_json_spec;
+  /// Inner Alouette model.equationSystem JSON, not a JIT spec or a run file.
+  std::string equation_system_json;
+  /// Semantic names in SLOTH variable and flattened auxiliary order, respectively.
+  std::vector<std::string> equation_fields;
+  std::vector<std::string> equation_inputs;
 
   /// Time integrator: "ssi" (StabilizedSemiImplicit, default) | "abm" (AdamsBashforthMoulton).
   std::string time_integrator{"ssi"};

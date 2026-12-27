@@ -148,6 +148,30 @@ class RejectLargeStep final : public ProblemBase<Sloth2D::VARS, Sloth2D::PST> {
 
 }  // namespace
 
+#if __has_include("alouette/equations/Runtime.h")
+TEST_CASE("ThermalRvePool: frozen macro T drives the resolved phase after rollback",
+          "[FFT][Multiscale]") {
+  Sloth::Multiscale::ThermalRveConfig cfg;
+  cfg.rve_nx = cfg.rve_ny = 8;
+  cfg.init_preset = "homogeneous";
+  cfg.micro_equation_system_json = R"json({
+    "version":1,"name":"thermal_phase",
+    "fields":[{"name":"phi","layout":"conserved"},{"name":"T","role":"input"}],
+    "equations":[{"target":"phi","rhs":[
+      {"kind":"self_diffusion","coefficient":1},
+      {"kind":"reaction","expr":"0.001*T"}]}]
+  })json";
+  auto pool = Sloth::Multiscale::make_alouette_thermal_rve_pool(cfg);
+  pool->initialize(1, {0}, {300.0}, MPI_COMM_WORLD);
+  pool->save_state();
+  for (double temperature : {400.0, 500.0}) {
+    pool->advance_and_homogenize(0.1, 1, {temperature}, MPI_COMM_WORLD);
+    REQUIRE(pool->point_result(0).phi_mean == Catch::Approx(0.0001 * temperature));
+    pool->restore_state();
+  }
+}
+#endif
+
 TEST_CASE("ThermalRvePool: homogeneous and laminate analytic anchors", "[FFT][Multiscale]") {
   Sloth::Multiscale::ThermalRveConfig cfg;
   cfg.rve_dim = 2;

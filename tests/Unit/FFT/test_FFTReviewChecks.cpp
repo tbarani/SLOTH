@@ -1528,3 +1528,67 @@ TEST_CASE("FFTReview: one-rank GP flux recovery failure throws collectively with
   }
   MPI_Barrier(MPI_COMM_WORLD);
 }
+
+#if __has_include("alouette/equations/Runtime.h")
+TEST_CASE("FFTReview: equation-system JSON binds evolved c and drives it from auxiliary T",
+          "[FFT][Review][Equations]") {
+  using namespace Sloth::FFT;
+  constexpr int N = 16;
+  constexpr double dt = 0.01, rate = 0.02, c0 = 0.2, T_hot = 0.8, T_cold = 0.0;
+
+  // Inner equationSystem of alouette examples/17_composable_equations/driven.json, with
+  // explicit "energyPolicy": "none" so resolve() derives no diagnostic CH energy.
+  const std::string json = R"json({"version": 1, "name": "driven", "energyPolicy": "none",
+    "parameters": {"rate": 0.02},
+    "fields": [{"name": "c", "role": "evolved", "layout": "conserved"},
+               {"name": "T", "role": "input", "layout": "nonconserved"}],
+    "equations": [{"target": "c", "timeCoefficient": 1.0, "rhs": [
+      {"kind": "cahn_hilliard", "mobility": 0.6, "kappa": 0.15,
+       "bulkLaw": {"kind": "symmetric_double_well", "scale": 1.0}},
+      {"kind": "reaction", "expr": "rate*(T-c)"}]}]})json";
+  AlouetteSpectralConfig cfg;
+  cfg.dim = 2; cfg.nx = cfg.ny = N; cfg.lx = cfg.ly = 1.0; cfg.initial_dt = dt;
+  cfg.equation_system_json = json;
+  cfg.equation_fields = {"c"};
+  cfg.equation_inputs = {"T"};
+  AlouetteSpectralConfig bad = cfg;
+  bad.equation_fields = {"c_typo"};
+  REQUIRE_THROWS_AS(make_alouette_spectral_engine(MPI_COMM_WORLD, bad), std::runtime_error);
+  bad = cfg; bad.equation_inputs = {"T_typo"};
+  REQUIRE_THROWS_AS(make_alouette_spectral_engine(MPI_COMM_WORLD, bad), std::runtime_error);
+  bad = cfg; bad.native_model_name = "fission_gas";
+  REQUIRE_THROWS_AS(make_alouette_spectral_engine(MPI_COMM_WORLD, bad), std::runtime_error);
+  auto engine = make_alouette_spectral_engine(MPI_COMM_WORLD, cfg);
+  REQUIRE(engine->n_fields() == 1);
+  std::ranges::fill(engine->mutable_field_slab(0), c0);
+  const std::vector<double> hot(engine->grid_spec().local_size(), T_hot);
+  const std::vector<double> cold(engine->grid_spec().local_size(), T_cold);
+  engine->set_auxiliary_slabs({std::span<const double>(hot)});
+  engine->finalize_initial_state();
+  engine->step(dt, 1);
+  auto mean = [](const std::span<const double>& s) {
+    double local = 0.0, global = 0.0;
+    for (double v : s) local += v;
+    MPI_Allreduce(&local, &global, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+    return global / (N * N);
+  };
+  // Uniform c, T: only the explicit reaction moves the mean: m -> T + (m - T)(1 - dt*rate).
+  auto next = [](double m, double T) { return T + (m - T) * (1.0 - dt * rate); };
+  const double mean1 = mean(engine->export_field_slab(0));
+  REQUIRE(mean1 == Catch::Approx(next(c0, T_hot)).margin(1.0e-12));
+  const auto diag = engine->diagnostics();
+  REQUIRE(diag.finite);
+  REQUIRE(std::isnan(diag.lyapunov));
+  engine->save_internal_state();
+  engine->set_auxiliary_slabs({std::span<const double>(cold)});
+  engine->step(dt, 1);
+  const double mean_cold = mean(engine->export_field_slab(0));
+  REQUIRE(mean_cold == Catch::Approx(next(mean1, T_cold)).margin(1.0e-12));
+  engine->restore_internal_state();
+  REQUIRE(mean(engine->export_field_slab(0)) == Catch::Approx(mean1).margin(1.0e-12));
+  engine->set_auxiliary_slabs({std::span<const double>(hot)});
+  engine->step(dt, 1);
+  REQUIRE(mean(engine->export_field_slab(0)) ==
+          Catch::Approx(next(mean1, T_hot)).margin(1.0e-12));
+}
+#endif

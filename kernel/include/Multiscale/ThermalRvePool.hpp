@@ -58,7 +58,9 @@ struct ThermalRveConfig {
   double rve_lz{1.0};
 
   /// Built-in alouette model name (default "spinodal_ch", wells at -1 / +1).
-  std::string micro_model{"spinodal_ch"};
+  std::string micro_model;
+  /// Alternative inner equationSystem: one evolved phase and optional frozen T.
+  std::string micro_equation_system_json;
   /// Initial microstructure preset: "spinodal_noise" | "homogeneous" | "laminate_x" | "laminate_y".
   std::string init_preset{"spinodal_noise"};
   /// Mean phase value for "homogeneous" or "spinodal_noise" initialization.

@@ -261,6 +261,8 @@ class SpectralPdeEngine {
   virtual void step(double dt, int substeps) = 0;
 
   virtual SpectralStepDiagnostics diagnostics() const = 0;
+  /// Driven equations need not declare an energy functional.
+  virtual bool has_lyapunov() const { return true; }
 
   /// Step diagnostics with optional energy/Lyapunov evaluation (skipped when false).
   virtual SpectralStepDiagnostics step_diagnostics(bool include_lyapunov) const {

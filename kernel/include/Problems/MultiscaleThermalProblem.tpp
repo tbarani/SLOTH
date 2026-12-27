@@ -155,7 +155,9 @@ inline Sloth::Multiscale::ThermalRveConfig read_rve_config(
                                                                        ? static_cast<double>(cfg.rve_nz)
                                                                        : 1.0);
   cfg.micro_model =
-      params.template get_param_value_or_default<std::string>("micro_model", "spinodal_ch");
+      params.template get_param_value_or_default<std::string>("micro_model", "");
+  cfg.micro_equation_system_json =
+      params.template get_param_value_or_default<std::string>("micro_equation_system_json", "");
   cfg.init_preset =
       params.template get_param_value_or_default<std::string>("init_preset", "spinodal_noise");
   cfg.init_phi_mean = params.template get_param_value_or_default<double>("init_phi_mean", 0.0);

@@ -44,6 +44,12 @@
  *   - "lx", "ly", ["lz"] : physical box lengths
  *   - "pde_kind"         : "AllenCahn" | "CahnHilliard" | "Diffusion" (default "CahnHilliard")
  *   - "native_model"     : optional native alouette model name (e.g. "spinodal_ch", "fission_gas")
+ *   - "equation_system_json": alternative to PDE kinds, named models, plugins and JIT.
+ *     Pass the inner Alouette v1 model.equationSystem object as a string. Names must match
+ *     Variable::getVariableName(): evolved fields come from the primary Variables, frozen
+ *     inputs from auxiliary Variables refreshed before each macro step. Declare coefficients
+ *     in the JSON, not in native_param_* or SLOTH Coefficients. Grid, initial values, time
+ *     integration and rollback remain under SLOTH control. Energy output is optional.
  *   - "stabilization"    : stabilization constant S (default 0.0)
  *   - "substeps"         : internal substeps per macro step (default 1)
  *   - "dealias"          : 2/3 dealiasing flag (default true)

@@ -43,6 +43,10 @@
 
 #include "FFT/FFTRuntime.hpp"
 #include "alouette/core/Collective.h"
+#if __has_include("alouette/equations/Runtime.h")
+#include "alouette/assembly/SpectralAssembly.h"
+#include "alouette/equations/Runtime.h"
+#endif
 #include "alouette/core/Field.h"
 #include "alouette/core/Parameters.h"
 #include "alouette/core/SpectralGrid.h"
@@ -2273,7 +2277,40 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
       ap.set(k, v);
     }
 
-    if (!config.physics_json_spec.empty()) {
+    if (!config.equation_system_json.empty()) {
+#if __has_include("alouette/equations/Runtime.h")
+      std::optional<alouette::ResolvedSystem> system;
+      alouette::core::collectiveGuard(opaque_comm, "equation_system_json", [&] {
+        if (!config.physics_json_spec.empty() || !config.plugin_library.empty() ||
+            !config.native_model_name.empty() || !config.native_params.empty() ||
+            !config.field_kinds.empty() || !config.field_coefficients.empty()) {
+          throw std::invalid_argument("Cannot combine equations with another physics definition.");
+        }
+        system.emplace(alouette::resolve(
+            alouette::equationSystemFromJson(config.equation_system_json)));
+        std::vector<bool> bound(system->nFields());
+        auto bind = [&](const auto& names, bool frozen, auto& slots) {
+          for (const auto& name : names) {
+            const auto& field = system->field(name);
+            if (field.isFrozen() != frozen || bound[field.slot])
+              throw std::invalid_argument("Duplicate or wrong-role equation field: " + name);
+            bound[field.slot] = true;
+            slots.push_back(field.slot);
+          }
+        };
+        bind(config.equation_fields, false, evolved_);
+        bind(config.equation_inputs, true, inputs_);
+        if (std::find(bound.begin(), bound.end(), false) != bound.end())
+          throw std::invalid_argument("Every equation field and input must be bound by name.");
+      });
+      alouette::verifyCollectiveAgreement(*system, opaque_comm);
+      has_energy_ = system->hasEnergy();
+      model_ = alouette::assembleSpectral(*system);
+      model_->setMpiComm(opaque_comm);
+#else
+      throw std::invalid_argument("equation_system_json requires Alouette equations/Runtime.h");
+#endif
+    } else if (!config.physics_json_spec.empty()) {
       model_ = alouette::compilePhysics(config.physics_json_spec, ap, opaque_comm);
       model_->setMpiComm(opaque_comm);
     } else if (!config.plugin_library.empty()) {
@@ -2368,23 +2405,27 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
   }
 
   const StructuredGridSpec& grid_spec() const override { return spec_; }
-  int n_fields() const override { return solver_->nFields(); }
+  int n_fields() const override {
+    return evolved_.empty() ? solver_->nFields() : static_cast<int>(evolved_.size());
+  }
+  bool has_lyapunov() const override { return has_energy_; }
 
   std::span<double> mutable_field_slab(int field) override {
     mu_cache_valid_ = false;
     if (sloth_model_ != nullptr) sloth_model_->invalidate_mu_cache();
-    const int mf = (sloth_model_ != nullptr) ? sloth_model_->user_to_model(field) : field;
+    const int mf = model_slot(field);
     auto& f = solver_->field(mf);
     return {f.hostData(), f.size()};
   }
 
   std::span<const double> field_slab(int field) const override {
-    const int mf = (sloth_model_ != nullptr) ? sloth_model_->user_to_model(field) : field;
+    const int mf = model_slot(field);
     const auto& f = solver_->field(mf);
     return {f.hostData(), f.size()};
   }
 
   void finalize_initial_state() override {
+    require_inputs();
     if (sloth_model_ != nullptr && sloth_model_->has_chemical_potential_fields()) {
       const int nf = solver_->nFields();
       std::vector<Field<double>*> ptrs;
@@ -2419,6 +2460,17 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
   }
 
   void set_auxiliary_slabs(const std::vector<std::span<const double>>& aux_slabs) override {
+    if (!evolved_.empty()) {
+      if (aux_slabs.size() != inputs_.size())
+        throw std::invalid_argument("Wrong number of equation input slabs.");
+      for (auto slab : aux_slabs)
+        if (slab.size() != spec_.local_size())
+          throw std::invalid_argument("Wrong equation input slab size.");
+      for (std::size_t i = 0; i < inputs_.size(); ++i)
+        std::copy(aux_slabs[i].begin(), aux_slabs[i].end(), solver_->field(inputs_[i]).hostData());
+      inputs_ready_ = true;
+      return;
+    }
     if (sloth_model_ == nullptr) {
       if (!aux_slabs.empty()) {
         throw std::invalid_argument(
@@ -2434,6 +2486,7 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
   double time() const override { return solver_->time(); }
 
   void step(double dt, int substeps) override {
+    require_inputs();
     mu_cache_valid_ = false;
     solver_->setDt(dt);
     solver_->setSubsteps(std::max(1, substeps));
@@ -2447,15 +2500,16 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
     d.time = solver_->time();
     d.finite = true;
     d.lyapunov = std::numeric_limits<double>::quiet_NaN();
-    const int nf = solver_->nFields();
+    require_inputs();
+    const int nf = n_fields();
     d.masses.resize(static_cast<std::size_t>(nf), 0.0);
     for (int i = 0; i < nf; ++i) {
-      const int mf = (sloth_model_ != nullptr) ? sloth_model_->user_to_model(i) : i;
+      const int mf = model_slot(i);
       const auto sd = solver_->stateDiagnostics(mf);
       d.finite = d.finite && sd.finite;
       d.masses[static_cast<std::size_t>(i)] = sd.mass;
     }
-    if (include_lyapunov && d.finite) {
+    if (include_lyapunov && has_energy_ && d.finite) {
       if (sloth_model_ != nullptr && sloth_model_->has_variational_energy()) {
         d.lyapunov = compute_variational_lyapunov();
       } else {
@@ -2467,6 +2521,7 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
   }
 
   void save_internal_state() override {
+    saved_inputs_ready_ = inputs_ready_;
     saved_time_ = solver_->time();
     for (int a = 0; a < solver_->nFields(); ++a) {
       const auto& f = solver_->field(a);
@@ -2479,6 +2534,7 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
   }
 
   void restore_internal_state() override {
+    inputs_ready_ = saved_inputs_ready_;
     mu_cache_valid_ = false;
     if (sloth_model_ != nullptr) sloth_model_->invalidate_mu_cache();
     solver_->setTime(saved_time_);
@@ -2493,6 +2549,21 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
   }
 
  private:
+  int model_slot(int field) const {
+    if (!evolved_.empty()) return evolved_.at(field);
+    return sloth_model_ ? sloth_model_->user_to_model(field) : field;
+  }
+
+  void require_inputs() const {
+    if (!inputs_.empty() && !inputs_ready_)
+      throw std::logic_error("Supply all equation input slabs before solving.");
+  }
+
+  std::vector<int> evolved_, inputs_;
+  bool inputs_ready_{false};
+  bool saved_inputs_ready_{false};
+  bool has_energy_{true};
+
   double compute_variational_lyapunov() const {
     const auto& sg = sloth_model_->solver_grid();
     const int nf = solver_->nFields();

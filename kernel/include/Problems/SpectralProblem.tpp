@@ -94,7 +94,8 @@ inline std::string join_pde_kinds(const std::vector<std::string>& kinds) {
 
 inline std::unique_ptr<Sloth::FFT::SpectralPdeEngine> default_engine_factory(
     MPI_Comm comm, const Parameters& params, const std::vector<Coefficients>& coeffs,
-    double initial_dt) {
+    double initial_dt, const std::vector<std::string>& fields = {},
+    const std::vector<std::string>& inputs = {}) {
 #ifdef SLOTH_USE_ALOUETTE
   Sloth::FFT::AlouetteSpectralConfig cfg;
   cfg.dim = params.template get_param_value_or_default<int>("dim", 2);
@@ -114,6 +115,14 @@ inline std::unique_ptr<Sloth::FFT::SpectralPdeEngine> default_engine_factory(
       params.template get_param_value_or_default<std::string>("plugin_library", "");
   cfg.physics_json_spec =
       params.template get_param_value_or_default<std::string>("physics_json_spec", "");
+  cfg.equation_system_json =
+      params.template get_param_value_or_default<std::string>("equation_system_json", "");
+  cfg.equation_fields = fields;
+  cfg.equation_inputs = inputs;
+  if (!cfg.equation_system_json.empty() &&
+      std::any_of(coeffs.begin(), coeffs.end(), [](const auto& c) { return c.size() != 0; })) {
+    throw std::invalid_argument("SpectralProblem: define coefficients inside equation_system_json.");
+  }
   const std::string scheme_str =
       params.template get_param_value_or_default<std::string>("time_integrator", "SSI");
   switch (SpectralTimeScheme::from(scheme_str)) {
@@ -142,7 +151,8 @@ inline std::unique_ptr<Sloth::FFT::SpectralPdeEngine> default_engine_factory(
     }
   }
 
-  if (cfg.native_model_name.empty() && cfg.plugin_library.empty() && cfg.physics_json_spec.empty()) {
+  if (cfg.native_model_name.empty() && cfg.plugin_library.empty() && cfg.physics_json_spec.empty() &&
+      cfg.equation_system_json.empty()) {
     auto to_backend_kind = [](const std::string& token) -> Sloth::FFT::SpectralPdeKind {
       switch (SpectralPDE::from(token)) {
         case SpectralPDE::AllenCahn:
@@ -228,6 +238,8 @@ inline std::unique_ptr<Sloth::FFT::SpectralPdeEngine> default_engine_factory(
   (void)params;
   (void)coeffs;
   (void)initial_dt;
+  (void)fields;
+  (void)inputs;
   throw std::runtime_error(
       "SpectralProblem: SLOTH was built with SLOTH_USE_ALOUETTE=OFF. Reconfigure with "
       "-DSLOTH_USE_ALOUETTE=ON or inject a custom SpectralPdeEngine factory.");
@@ -270,7 +282,7 @@ SpectralProblem<VAR, PST>::SpectralProblem(const std::string& name, const Parame
                                            const std::vector<Coefficients>& coeffs, PST& pst,
                                            Args&&... auxvariables)
     : ProblemBase<VAR, PST>(name, variables, coeffs, pst, std::forward<Args>(auxvariables)...),
-      impl_(std::make_shared<Impl>(params, coeffs, Sloth::FFT::spectral_problem_detail::default_engine_factory)) {}
+      impl_(std::make_shared<Impl>(params, coeffs, EngineFactory{})) {}
 
 template <class VAR, class PST>
 template <PbVar<VAR>... Args>
@@ -287,7 +299,7 @@ SpectralProblem<VAR, PST>::SpectralProblem(const std::string& name, const Parame
                                            const std::vector<Coefficients>& coeffs,
                                            Args&&... auxvariables)
     : ProblemBase<VAR, PST>(name, variables, coeffs, std::forward<Args>(auxvariables)...),
-      impl_(std::make_shared<Impl>(params, coeffs, Sloth::FFT::spectral_problem_detail::default_engine_factory)) {}
+      impl_(std::make_shared<Impl>(params, coeffs, EngineFactory{})) {}
 
 template <class VAR, class PST>
 template <PbVar<VAR>... Args>
@@ -306,7 +318,7 @@ SpectralProblem<VAR, PST>::SpectralProblem(const std::string& name, const Parame
                                            Args&&... auxvariables)
     : ProblemBase<VAR, PST>(name, variables, coeffs, convergence, pst,
                             std::forward<Args>(auxvariables)...),
-      impl_(std::make_shared<Impl>(params, coeffs, Sloth::FFT::spectral_problem_detail::default_engine_factory)) {}
+      impl_(std::make_shared<Impl>(params, coeffs, EngineFactory{})) {}
 
 template <class VAR, class PST>
 template <PbVar<VAR>... Args>
@@ -326,7 +338,7 @@ SpectralProblem<VAR, PST>::SpectralProblem(const std::string& name,
                                            Args&&... auxvariables)
     : ProblemBase<VAR, PST>(name, variables, coeffs, pst, std::forward<Args>(auxvariables)...),
       impl_(std::make_shared<Impl>(params, coeffs,
-                                   Sloth::FFT::spectral_problem_detail::default_engine_factory,
+                                   EngineFactory{},
                                    pde_kinds)) {}
 
 template <class VAR, class PST>
@@ -361,7 +373,13 @@ void SpectralProblem<VAR, PST>::initialize(const double& initial_time, const dou
        !eff_params.template get_param_value<std::string>("plugin_library").empty()) ||
       (eff_params.has_parameter("physics_json_spec") &&
        !eff_params.template get_param_value<std::string>("physics_json_spec").empty());
-  if (!has_native && !has_plugin && !eff_params.has_parameter("pde_kinds") &&
+  const bool equations =
+      !eff_params.template get_param_value_or_default<std::string>("equation_system_json", "").empty();
+  if (equations && (!impl_->explicit_pde_kinds.empty() || eff_params.has_parameter("pde_kinds") ||
+                    eff_params.has_parameter("pde_kind"))) {
+    throw std::invalid_argument("SpectralProblem: equation_system_json replaces PDE kinds.");
+  }
+  if (!equations && !has_native && !has_plugin && !eff_params.has_parameter("pde_kinds") &&
       !eff_params.has_parameter("pde_kind")) {
     if (!impl_->explicit_pde_kinds.empty()) {
       eff_params = eff_params +
@@ -434,7 +452,20 @@ void SpectralProblem<VAR, PST>::initialize(const double& initial_time, const dou
 
   // TimeDiscretization passes -1.0 when configured with a time-step function; step() always sets dt.
   const double safe_init_dt = (std::isfinite(time_step) && time_step > 0.0) ? time_step : 1.0;
-  impl_->engine = impl_->factory(comm, eff_params, impl_->coeffs, safe_init_dt);
+  if (impl_->factory) {
+    impl_->engine = impl_->factory(comm, eff_params, impl_->coeffs, safe_init_dt);
+  } else {
+    std::vector<std::string> fields, inputs;
+    if (equations) {
+      for (std::size_t i = 0; i < this->variables_.get_variables_number(); ++i)
+        fields.push_back(this->variables_[i].getVariableName());
+      for (auto* aux : this->auxvariables_)
+        for (std::size_t i = 0; i < aux->get_variables_number(); ++i)
+          inputs.push_back((*aux)[i].getVariableName());
+    }
+    impl_->engine = Sloth::FFT::spectral_problem_detail::default_engine_factory(
+        comm, eff_params, impl_->coeffs, safe_init_dt, fields, inputs);
+  }
   impl_->engine->set_time(initial_time);
   const auto& spec = impl_->engine->grid_spec();
 
@@ -497,7 +528,8 @@ void SpectralProblem<VAR, PST>::initialize(const double& initial_time, const dou
                          (impl_->transfer->is_aligned_fast_path() ? "yes" : "no"), ")");
       std::ostringstream e_oss;
       e_oss << std::setprecision(10) << impl_->last_diag.lyapunov;
-      SlothInfo::verbose("     - initial lyapunov  : ", e_oss.str());
+      if (impl_->engine->has_lyapunov())
+        SlothInfo::verbose("     - initial lyapunov  : ", e_oss.str());
       std::cout << std::flush;
     }
   }
@@ -529,7 +561,7 @@ void SpectralProblem<VAR, PST>::do_time_step(
   // Advance spectral solver
   const bool want_diag = this->has_pst() && this->get_pst().need_specialized(iter);
   const bool want_verbose = verbose_at_least(Verbosity::Verbose);
-  const bool need_lyapunov = want_diag || want_verbose;
+  const bool need_lyapunov = (want_diag || want_verbose) && impl_->engine->has_lyapunov();
   const auto step_t0 = std::chrono::steady_clock::now();
   try {
     impl_->engine->step(current_time_step, impl_->substeps);
@@ -563,7 +595,8 @@ void SpectralProblem<VAR, PST>::do_time_step(
   if (want_diag) {
     const IterationKey key(iter, current_time_step, current_time + current_time_step);
     impl_->trial_csv_key = key;
-    impl_->time_specialized.emplace(key, SpecializedValue("lyapunov[-]", impl_->last_diag.lyapunov));
+    if (need_lyapunov)
+      impl_->time_specialized.emplace(key, SpecializedValue("lyapunov[-]", impl_->last_diag.lyapunov));
     for (std::size_t i = 0; i < impl_->last_diag.masses.size(); ++i) {
       impl_->time_specialized.emplace(
           key, SpecializedValue(integral_base_name(i) + "_spectral_integral[-]",
@@ -625,7 +658,7 @@ void SpectralProblem<VAR, PST>::do_time_step(
                << std::scientific << std::setprecision(3) << std::showpos << d_lyapunov
                << std::noshowpos << std::defaultfloat << ", substeps = " << impl_->substeps
                << ", wall = " << std::fixed << std::setprecision(3) << step_wall_s << " s)";
-      SlothInfo::verbose("     - spectral lyapunov : ", step_oss.str());
+      if (need_lyapunov) SlothInfo::verbose("     - spectral lyapunov : ", step_oss.str());
 
       if (nvars > 0) {
         double max_du = 0.0;
