@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "name": "ostwald_ac",
+  "energyPolicy": "none",
+  "parameters": {
+    "rho": 2.0,
+    "ca": 0.3,
+    "cb": 0.7,
+    "omega": 1.0,
+    "alpha": 5.0,
+    "L": 5.0,
+    "kappa": 3.0
+  },
+  "fields": [
+    {
+      "for": {"i": [1, 4]},
+      "name": "eta_{i}",
+      "layout": "nonconserved",
+      "stabilization": 4.0,
+      "gradientCoeff": 3.0
+    },
+    {"name": "c", "role": "input", "layout": "conserved"}
+  ],
+  "derived": {
+    "sum_e2": {"expr": "sum(i=1..4: eta_{i}*eta_{i})"},
+    "df_dH": {"expr": "rho*((cb - c)*(cb - c) - (c - ca)*(c - ca))"}
+  },
+  "equations": [
+    {
+      "for": {"i": [1, 4]},
+      "target": "eta_{i}",
+      "rhs": [
+        {"kind": "self_diffusion", "coefficient": "L", "kappa": "kappa"},
+        {"kind": "reaction", "sign": -1, "expr": "L*(df_dH*(30.0*eta_{i}*eta_{i}*(1.0 - eta_{i})*(1.0 - eta_{i})) + omega*(2.0*eta_{i}*(1.0 - eta_{i})*(1.0 - 2.0*eta_{i}) + 4.0*alpha*eta_{i}*(sum_e2 - eta_{i}*eta_{i})))"}
+      ]
+    }
+  ]
+}

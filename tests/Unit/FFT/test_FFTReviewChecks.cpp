@@ -1621,7 +1621,28 @@ void require_uniform(const std::vector<double>& values, double expected) {
 TEST_CASE("FFTReview: equation bindings match uniform trajectory and roll back evolved state",
           "[FFT][Review][Equations]") {
   using namespace Sloth::FFT;
-  const auto cfg = equation_config();
+  auto cfg = equation_config();
+  SECTION("Host") { cfg.fft_execution = "host"; }
+#ifdef ALOUETTE_HAVE_GPU
+  // Distributed device placement must precede Kokkos initialization; the
+  // standalone FFT studies exercise that path in their own MPI processes.
+  int ranks = 0;
+  MPI_Comm_size(MPI_COMM_WORLD, &ranks);
+  if (ranks == 1) {
+    SECTION("CUDA staged transfers") { cfg.fft_execution = "cuda"; }
+  }
+#else
+  SECTION("CUDA cannot fall back to Host") {
+    cfg.fft_execution = "cuda";
+    REQUIRE_THROWS(make_alouette_spectral_engine(MPI_COMM_WORLD, cfg));
+    return;
+  }
+#endif
+  SECTION("Unknown execution backend") {
+    cfg.fft_execution = "unknown";
+    REQUIRE_THROWS(make_alouette_spectral_engine(MPI_COMM_WORLD, cfg));
+    return;
+  }
   auto bad = cfg;
   bad.equation_fields = {"c_typo"};
   REQUIRE_THROWS_AS(make_alouette_spectral_engine(MPI_COMM_WORLD, bad), std::runtime_error);

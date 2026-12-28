@@ -139,6 +139,8 @@ inline std::unique_ptr<Sloth::FFT::SpectralPdeEngine> default_engine_factory(
   cfg.initial_dt = initial_dt;
   cfg.dealias = params.template get_param_value_or_default<bool>("dealias", true);
   cfg.r2c = params.template get_param_value_or_default<bool>("r2c", true);
+  cfg.fft_execution =
+      params.template get_param_value_or_default<std::string>("fft_execution", "host");
 
   // Forward any "native_param_<key>" double parameters to alouette::Parameters.
   constexpr std::string_view kNativePrefix = "native_param_";

@@ -1,1 +1,3 @@
 add_subdirectory(multiscale_thermal_fe2)
+add_subdirectory(multigrains)
+add_subdirectory(sintering)

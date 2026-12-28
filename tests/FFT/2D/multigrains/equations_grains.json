@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "name": "multigrains_2d",
+  "energyPolicy": "dissipation",
+  "parameters": {
+    "L": 5.0,
+    "kappa": 0.1,
+    "scale": 1.0,
+    "gamma": 2.0
+  },
+  "fields": [
+    {
+      "for": {"i": [0, 29]},
+      "name": "phi_{i}",
+      "layout": "nonconserved",
+      "stabilization": 25.0,
+      "gradientCoeff": 0.1
+    }
+  ],
+  "bulkLaws": [
+    {
+      "id": "B",
+      "kind": "multi_phase_barrier",
+      "fields": ["phi_{0..29}"],
+      "scale": "scale",
+      "gamma": "gamma"
+    }
+  ],
+  "equations": [
+    {
+      "for": {"i": [0, 29]},
+      "target": "phi_{i}",
+      "rhs": [
+        {"kind": "allen_cahn", "mobility": "L", "kappa": "kappa", "bulkLaw": "B"}
+      ]
+    }
+  ]
+}

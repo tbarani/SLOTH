@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "name": "sintering_3d_ch",
+  "energyPolicy": "none",
+  "parameters": {
+    "A": 16.0,
+    "B": 1.0,
+    "M": 1.0,
+    "kappa": 5.0
+  },
+  "fields": [
+    {"name": "c", "layout": "conserved", "stabilization": 32.0, "gradientCoeff": 5.0},
+    {"for": {"i": [1, 9]}, "name": "eta_{i}", "role": "input", "layout": "nonconserved"}
+  ],
+  "derived": {
+    "S2": {"expr": "sum(i=1..9: eta_{i}*eta_{i})"},
+    "S3": {"expr": "sum(i=1..9: eta_{i}*eta_{i}*eta_{i})"}
+  },
+  "equations": [
+    {
+      "target": "c",
+      "rhs": [
+        {"kind": "biharmonic", "coefficient": "M", "kappa": "kappa"},
+        {"kind": "scaled_laplacian", "coefficient": "M", "expr": "2.0*A*c*(1.0 - c)*(1.0 - 2.0*c) + B*(2.0*c - 6.0*S2 + 4.0*S3)"}
+      ]
+    }
+  ]
+}

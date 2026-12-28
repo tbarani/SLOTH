@@ -103,6 +103,12 @@ struct AlouetteSpectralConfig {
   double initial_dt{1.0};
   bool dealias{true};
   bool r2c{true};
+
+  /// FFT execution space: "host" (default) | "cuda" (opt-in).
+  /// CUDA is supported only for the equation_system_json + SSI path.
+  /// All other paths (ABM, native_model, plugin_library, physics_json_spec,
+  /// SLOTH-coefficient models) reject cuda explicitly at construction.
+  std::string fft_execution{"host"};
 };
 
 /**

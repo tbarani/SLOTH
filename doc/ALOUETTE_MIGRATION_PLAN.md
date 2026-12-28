@@ -1,5 +1,24 @@
 # Alouette Host adapter migration plan
 
+## Spectral CUDA qualification (2026-12-28)
+
+The spectral adapter now supports **opt-in CUDA** for `equation_system_json`
+with `StabilizedSemiImplicit`. Host remains the default. Use Alouette
+`5adda3c` or a compatible build for the indexed models and 64-field
+barrier support. See [FFT study instructions](../tests/FFT/README.md)
+for configuration, MPI placement and test commands.
+
+On one NVIDIA T400 shared by local MPI ranks, the 2D Ostwald, 2D/3D
+multigrain and 2D/3D sintering studies passed with one and four ranks
+using staged transfers. The direct Alouette comparisons ran on Host.
+The hybrid dendritic study remains Host-only because its phase equation
+uses a variational model. The sintering studies use constant mobility;
+dendritic growth uses constant relaxation time.
+
+This qualification does not cover GPU-aware MPI, multiple physical GPUs,
+FE² execution on CUDA or performance scaling. The Host sign-off below
+records the earlier fixed-mesh coupling work separately.
+
 ## Host verification record (2026-12-28)
 
 **Closed for fixed-mesh Host coupling.** Signed off on SLOTH `0b9b8e3` (`fft`)

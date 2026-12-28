@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "name": "dendrite_enthalpy",
+  "energyPolicy": "none",
+  "parameters": {
+    "D": 10.0,
+    "halfD": 5.0
+  },
+  "fields": [
+    {"name": "H", "layout": "conserved", "stabilization": 0.0},
+    {"name": "phi", "role": "input", "layout": "nonconserved"}
+  ],
+  "equations": [
+    {
+      "target": "H",
+      "rhs": [
+        {"kind": "self_diffusion", "coefficient": "D"},
+        {"kind": "scaled_laplacian", "coefficient": "halfD", "expr": "phi"}
+      ]
+    }
+  ]
+}

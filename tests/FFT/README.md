@@ -32,6 +32,30 @@ Only evolved variables are exported. Names, not JSON order, bind evolved
 fields to primary variables and frozen inputs to auxiliary variables.
 Inputs are refreshed once per macro step, not between FFT substeps.
 
+### CUDA execution
+
+With a CUDA-enabled Alouette installation, add
+`Parameter("fft_execution", std::string("cuda"))` to the spectral parameters
+for `equation_system_json` with the stabilized semi-implicit integrator.
+The default is `"host"`. Unsupported combinations fail rather than falling
+back to Host. This setting is independent of MFEM's `--device` option.
+SLOTH stages evolved fields and frozen inputs from Host before each macro
+step and copies evolved fields back afterwards. MPI transport is staged.
+For distributed runs, call `alouette::Runtime::configureDevice` collectively
+after MPI initialization and before the first FFT engine initializes Kokkos.
+The tests explicitly allow ranks to share a GPU (see `StudyExecution.hpp`).
+
+Run `ctest -R '_cuda_np(1|4)$' --output-on-failure` in the CUDA build for
+the 2D and 3D multigrain and sintering studies and 2D Ostwald ripening.
+The direct C++ comparisons remain Host references. Dendritic growth uses
+a variational model and is not included in this CUDA set.
+
+The 2D multigrain study compares resolved models exactly, but compares
+energies with a tolerance: SLOTH initializes through the finite-element
+mesh and transfers to the FFT grid, while the reference samples the grain
+functions directly at FFT cell centers. The 2D interface width is 1.0;
+the 3D study uses its original sharp initialization.
+
 For `MultiscaleThermalProblem`, use `Parameter("micro_equation_system_json",
 equations)` instead of `micro_model`. The sole evolved field drives the
 phase map; set `phi_phase0` and `phi_phase1` to its physical endpoints.

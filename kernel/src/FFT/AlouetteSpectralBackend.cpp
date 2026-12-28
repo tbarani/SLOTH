@@ -66,6 +66,7 @@ namespace spectral_detail {
 
 using alouette::AdamsBashforthMoulton;
 using alouette::ConstFields;
+using alouette::ExecutionKind;
 using alouette::FftKind;
 using alouette::Field;
 using alouette::FieldCapabilities;
@@ -2303,6 +2304,27 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
       model_ = std::move(adapter);
     }
 
+    // Parse and validate fft_execution. CUDA is opt-in and restricted to the
+    // equation_system_json + SSI path; every other path rejects it explicitly.
+    cuda_execution_ = config.fft_execution == "cuda";
+    if (!cuda_execution_ && config.fft_execution != "host") {
+      throw std::invalid_argument("AlouetteSpectralBackend: expected fft_execution 'host' or 'cuda'.");
+    }
+    if (cuda_execution_) {
+      if (!has_equation_system_) {
+        throw std::invalid_argument(
+            "AlouetteSpectralBackend: fft_execution=cuda requires equation_system_json.");
+      }
+      if (config.time_integrator == "abm") {
+        throw std::invalid_argument(
+            "AlouetteSpectralBackend: fft_execution=cuda is not supported for the ABM time integrator.");
+      }
+      if (!alouette::deviceExecutionCompiled()) {
+        throw std::invalid_argument(
+            "AlouetteSpectralBackend: fft_execution=cuda requires ALOUETTE_WITH_GPU=ON.");
+      }
+    }
+
     if (config.time_integrator == "abm") {
       auto abm = std::make_unique<AdamsBashforthMoulton>(grid, *model_, config.initial_dt,
                                                          opaque_comm, fft_kind);
@@ -2312,8 +2334,13 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
       abm_ = abm.get();
       solver_ = std::move(abm);
     } else if (config.time_integrator == "ssi" || config.time_integrator.empty()) {
-      solver_ = std::make_unique<StabilizedSemiImplicit>(grid, *model_, config.initial_dt,
-                                                         opaque_comm, fft_kind);
+      const auto execution = cuda_execution_ ? ExecutionKind::Cuda : ExecutionKind::Host;
+      solver_ = std::make_unique<StabilizedSemiImplicit>(
+          grid, *model_, config.initial_dt, opaque_comm, fft_kind, execution,
+          alouette::CudaTransport::Staged);
+      if (solver_->execution() != execution) {
+        throw std::runtime_error("AlouetteSpectralBackend: unexpected solver execution backend.");
+      }
     } else {
       throw std::invalid_argument("AlouetteSpectralBackend: unknown time_integrator '" +
                                   config.time_integrator + "' (expected 'ssi' or 'abm').");
@@ -2403,7 +2430,12 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
   void finalize_initial_state() override {
     require_inputs();
     if (has_equation_system_) {
-      ensure_equation_bindings();
+      if (cuda_execution_) {
+        // Push initial host slabs to device-resident solver fields.
+        stage_host_to_device();
+      } else {
+        ensure_equation_bindings();
+      }
       return;
     }
     if (sloth_model_ != nullptr && sloth_model_->has_chemical_potential_fields()) {
@@ -2475,11 +2507,20 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
   void step(double dt, int substeps) override {
     std::lock_guard<std::mutex> lock(spectral_operator_mutex_);
     require_inputs();
-    if (has_equation_system_) ensure_equation_bindings();
+    if (has_equation_system_) {
+      if (cuda_execution_) {
+        stage_host_to_device();
+      } else {
+        ensure_equation_bindings();
+      }
+    }
     mu_cache_valid_ = false;
     solver_->setDt(dt);
     solver_->setSubsteps(std::max(1, substeps));
     solver_->step();
+    if (has_equation_system_ && cuda_execution_) {
+      stage_device_to_host();
+    }
   }
 
   SpectralStepDiagnostics diagnostics() const override { return step_diagnostics(true); }
@@ -2513,6 +2554,7 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
   void save_internal_state() override {
     saved_time_ = solver_->time();
     if (has_equation_system_) {
+      // The host slabs include any edits since the last completed step.
       for (std::size_t i = 0; i < evolved_.size(); ++i) {
         const auto& slab = equation_evolved_slabs_[i];
         std::copy(slab.begin(), slab.end(), saved_fields_[i].data());
@@ -2538,6 +2580,10 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
         std::copy(saved_fields_[i].begin(), saved_fields_[i].end(),
                   equation_evolved_slabs_[i].data());
       inputs_ready_ = inputs_.empty();
+      if (cuda_execution_) {
+        // Auxiliary spans are invalid until the caller supplies fresh inputs.
+        stage_host_to_device(false);
+      }
     } else {
       for (int a = 0; a < solver_->nFields(); ++a) {
         auto& f = solver_->field(a);
@@ -2562,11 +2608,54 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
   }
 
   void ensure_equation_bindings() {
-    if (!has_equation_system_) return;
+    if (!has_equation_system_ || cuda_execution_) return;
     const int local_rebind = equation_bound_ ? 0 : 1;
     int global_rebind = 0;
     MPI_Allreduce(&local_rebind, &global_rebind, 1, MPI_INT, MPI_MAX, comm_);
     if (global_rebind != 0) rebind_equation_fields();
+  }
+
+  /// Copy SLOTH host slabs (evolved + input) into the solver's device-resident fields.
+  /// Called before solver_->step() when cuda_execution_ is true.
+  void stage_host_to_device(bool include_inputs = true) {
+    if (!cuda_execution_ || !has_equation_system_) return;
+    const auto shape = solver_->localShape();
+    const std::array<int, 3> offsets{
+        solver_->localX0(), solver_->localY0(), solver_->localZ0()};
+    for (std::size_t i = 0; i < evolved_.size(); ++i) {
+      const int slot = evolved_[i];
+      auto& slab = equation_evolved_slabs_[i];
+      auto host_field = Field<double>::borrow(alouette::FieldBinding::contiguous(
+          evolved_names_[i], slab.data(), shape, offsets,
+          alouette::FieldAccessMode::ReadOnly));
+      solver_->field(slot).copyFrom(host_field);
+    }
+    if (!include_inputs) return;
+    for (std::size_t i = 0; i < inputs_.size(); ++i) {
+      const int slot = inputs_[i];
+      const auto& slab = equation_input_slabs_[i];
+      auto host_field = Field<double>::borrow(alouette::FieldBinding::contiguous(
+          input_names_[i], slab.data(), shape, offsets,
+          alouette::FieldAccessMode::ReadOnly));
+      solver_->field(slot).copyFrom(host_field);
+    }
+  }
+
+  /// Copy the solver's device-resident evolved fields back into SLOTH host slabs.
+  /// Called after solver_->step() when cuda_execution_ is true.
+  void stage_device_to_host() {
+    if (!cuda_execution_ || !has_equation_system_) return;
+    const auto shape = solver_->localShape();
+    const std::array<int, 3> offsets{
+        solver_->localX0(), solver_->localY0(), solver_->localZ0()};
+    for (std::size_t i = 0; i < evolved_.size(); ++i) {
+      const int slot = evolved_[i];
+      auto& slab = equation_evolved_slabs_[i];
+      auto host_field = Field<double>::borrow(alouette::FieldBinding::contiguous(
+          evolved_names_[i], slab.data(), shape, offsets,
+          alouette::FieldAccessMode::ReadWrite));
+      host_field.copyFrom(solver_->field(slot));
+    }
   }
 
   void rebind_equation_fields() {
@@ -2665,6 +2754,7 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
   SlothSpectralModel* sloth_model_{nullptr};
   std::unique_ptr<StabilizedSemiImplicit> solver_;
   AdamsBashforthMoulton* abm_{nullptr};
+  bool cuda_execution_{false};
   double saved_time_{0.0};
   std::vector<std::vector<double>> saved_fields_;
   alouette::CheckpointHistoryPayload saved_abm_history_;
