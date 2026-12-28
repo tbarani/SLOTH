@@ -2,12 +2,19 @@
 
 ## Host verification record (2026-12-28)
 
-**Closed for fixed-mesh Host coupling.** The final focused run passed
-30/30 CTest entries (`ctest --test-dir "$build" -V --timeout 90
---no-tests=error -R 'FFT|ThermalRvePool'`, one OpenMP thread per rank).
-Interpolation optimization and performance research, including threaded
-RVE scheduling, are separate work. Stateful RVE migration across macro
-mesh changes, GPU execution and MGIS remain outside this qualification.
+**Closed for fixed-mesh Host coupling.** Signed off on SLOTH `0b9b8e3` (`fft`)
+against installed Alouette `8893c2c` (`feat/composable-equations`, no tracked
+edits), Release, C++20, Host, Open MPI 4.1.8, `SLOTH_USE_ALOUETTE=ON`,
+`OMP_NUM_THREADS=1`, `OMP_PROC_BIND=false`. The final focused run at `0b9b8e3`
+passed 30/30 CTest entries (`ctest --test-dir "$build" -V --timeout 90
+--no-tests=error -R 'FFT|ThermalRvePool'`, one OpenMP thread per rank). The full
+332/332 Host regression ran at `955f858` (with 3D pool edits) prior to the
+test-only commits `1cee322` and `0b9b8e3`. Both `transactional_trials` and
+`transactional_borrowed_fields` remain opt-in (`false` default); legacy paths
+remain for native models such as `spinodal_ch` and unmatched homogenization
+options. Interpolation optimization and performance research, including threaded
+RVE scheduling, are separate work. Stateful RVE migration across macro mesh
+changes, GPU execution and MGIS remain outside this qualification.
 
 ### End-to-end 3D thermal FE²
 
@@ -130,7 +137,7 @@ No production pool batching switch was introduced.
 
 ## Original roadmap
 
-**Status: in progress.** Rebaseline SLOTH `3eaff69` plus local spectral,
+**Status: complete for fixed-mesh Host coupling (archived roadmap; see verification record above).** Rebaseline SLOTH `3eaff69` plus local spectral,
 thermal, mechanics and RVE pool changes against an installed Alouette with the transaction
 fixes after `1d56f6b`. The original ten downstream passes were for `623d78c`
 plus local changes. Compatibility alone does not establish migration parity.
