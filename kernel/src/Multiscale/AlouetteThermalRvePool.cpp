@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <exception>
 #include <limits>
+#include <map>
 #include <memory>
 #include <random>
 #include <span>
@@ -215,7 +216,9 @@ struct RveInstance {
 #if SLOTH_ALOUETTE_HAS_TRANSACTIONAL_RVE
   // Transactional path (migration plan phase 3): alouette::ThermalRve stages trial
   // rollback and typed conductivity results; SLOTH keeps clock and cadence bookkeeping.
-  // Declared last so the coordinator is destroyed before the problems and state it borrows.
+  // Borrowed backing is declared first so it outlives the state and coordinator.
+  std::map<std::string, std::shared_ptr<std::vector<double>>> tx_field_buffers;
+  // The coordinator is declared last among the objects it borrows.
   std::unique_ptr<alouette::SpectralEvolutionProblem> tx_evolution;
   std::unique_ptr<alouette::HomogenizationProblem> tx_homogenization;
   std::unique_ptr<alouette::FieldState> tx_state;
@@ -258,6 +261,10 @@ class AlouetteThermalRvePool final : public ThermalRvePool {
         throw std::invalid_argument(
             "ThermalRvePool: FixedTime mode requires scalar phase conductivities.");
       }
+    }
+    if (config_.transactional_borrowed_fields && !config_.transactional_trials) {
+      throw std::invalid_argument(
+          "ThermalRvePool: transactional_borrowed_fields requires transactional_trials.");
     }
 #if SLOTH_ALOUETTE_HAS_TRANSACTIONAL_RVE
     transactional_ = config_.transactional_trials;
@@ -714,6 +721,8 @@ class AlouetteThermalRvePool final : public ThermalRvePool {
     res.lambda_star_sym[5] = (d == 3) ? 0.5 * (result(1, 2) + result(2, 1)) : 0.0;
     res.tau = rve.pending_tau;
     res.plan_creations = static_cast<std::uint64_t>(rve.tx_rve->planCreationCount());
+    res.staged_bytes =
+        static_cast<std::uint64_t>(rve.tx_rve->transferReport().bytes_staged);
     if (evaluated) {
       res.cell_iters = result.iterations;
       res.cell_residual = result.residual;
@@ -760,15 +769,41 @@ class AlouetteThermalRvePool final : public ThermalRvePool {
     rve.tx_evolution->setTimeIntegrator("StabilizedSemiImplicit", integrator);
 
     rve.tx_state = std::make_unique<alouette::FieldState>(grid, alouette::ExecutionKind::Host);
-    for (const auto& field : system.fields()) {
-      rve.tx_state->addField(field.name, !field.isFrozen());
+    if (config_.transactional_borrowed_fields) {
+      const auto shape = rve.tx_state->localShape();
+      const auto& geometry = rve.tx_state->geometry();
+      const std::array<int, 3> offsets{geometry.ox0, geometry.oy0, geometry.oz0};
+      const std::size_t count = alouette::fieldElementCount(shape);
+      for (const auto& field : system.fields()) {
+        auto buffer = std::make_shared<std::vector<double>>(count, 0.0);
+        const bool frozen = field.role == alouette::FieldRole::Input;
+        if (frozen && field.name == "T") {
+          // Fill frozen storage before publishing a read-only binding.
+          std::fill(buffer->begin(), buffer->end(), Tq);
+        }
+        rve.tx_field_buffers.emplace(field.name, buffer);
+        const auto access = frozen ? alouette::FieldAccessMode::ReadOnly
+                                   : alouette::FieldAccessMode::ReadWrite;
+        rve.tx_state->bindField(alouette::FieldBinding::contiguous(
+            field.name, buffer->data(), shape, offsets, access,
+            alouette::FieldScalarType::Float64, buffer));
+        if (!frozen) {
+          initialize_microstructure(config_, seed, rve.tx_state->current(field.name));
+        }
+      }
+      // Borrowed entries have no implicit FieldState history. The evolution
+      // problem stages its own integrator state during prepare/trial setup.
+    } else {
+      for (const auto& field : system.fields()) {
+        rve.tx_state->addField(field.name, !field.isFrozen());
+      }
+      initialize_microstructure(config_, seed, rve.tx_state->current(phase_name_));
+      if (has_frozen_T_) {
+        auto& temp = rve.tx_state->current("T");
+        std::fill_n(temp.hostData(), temp.size(), Tq);
+      }
+      rve.tx_state->update();
     }
-    initialize_microstructure(config_, seed, rve.tx_state->current(phase_name_));
-    if (has_frozen_T_) {
-      auto& temp = rve.tx_state->current("T");
-      std::fill_n(temp.hostData(), temp.size(), Tq);
-    }
-    rve.tx_state->update();
 
     const double l0 = eval_temp_coeff(config_.lambda0_coef, 1.0, Tq);
     const double l1 = eval_temp_coeff(config_.lambda1_coef, 2.0, Tq);
@@ -1021,6 +1056,11 @@ class AlouetteThermalRvePool final : public ThermalRvePool {
         ++rve->tx_accepted_steps;
         rve->tau = rve->pending_tau;
         rve->last_result.tau = rve->tau;
+        // accept() adds publication copies to the same per-trial report.
+        rve->last_result.plan_creations =
+            static_cast<std::uint64_t>(rve->tx_rve->planCreationCount());
+        rve->last_result.staged_bytes =
+            static_cast<std::uint64_t>(rve->tx_rve->transferReport().bytes_staged);
       }
       trial_attempt_active_ = false;
       trial_attempt_failed_ = false;

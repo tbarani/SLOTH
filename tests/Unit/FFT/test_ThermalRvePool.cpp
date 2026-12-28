@@ -25,6 +25,7 @@
  */
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <mpi.h>
 
@@ -550,7 +551,7 @@ TEST_CASE("ThermalRvePool: transactional typed results match homogeneous and lam
   }
 }
 
-TEST_CASE("ThermalRvePool: transactional rejection after homogenization retries like a clean run",
+TEST_CASE("ThermalRvePool: transactional owning and borrowed retries match a clean run",
           "[FFT][Multiscale]") {
   auto cfg = transactional_base_config();
   cfg.init_preset = "homogeneous";
@@ -572,10 +573,19 @@ TEST_CASE("ThermalRvePool: transactional rejection after homogenization retries 
   const double T1 = 400.0;
   const double T2 = 500.0;
 
+  REQUIRE_FALSE(cfg.transactional_borrowed_fields);
+  auto borrowed_cfg = cfg;
+  borrowed_cfg.transactional_borrowed_fields = true;
+
   auto clean = Sloth::Multiscale::make_alouette_thermal_rve_pool(cfg);
   auto retried = Sloth::Multiscale::make_alouette_thermal_rve_pool(cfg);
+  auto borrowed = Sloth::Multiscale::make_alouette_thermal_rve_pool(borrowed_cfg);
   clean->initialize(1, {gid}, {T0}, MPI_COMM_WORLD);
   retried->initialize(1, {gid}, {T0}, MPI_COMM_WORLD);
+  borrowed->initialize(1, {gid}, {T0}, MPI_COMM_WORLD);
+  const auto borrowed_initial = borrowed->point_result(0);
+  REQUIRE(borrowed_initial.plan_creations > 0);
+  REQUIRE(borrowed_initial.staged_bytes > 0);
 
   // Clean run: two accepted steps with different temperature, step size and substeps.
   clean->advance_and_homogenize(0.1, 1, {T1}, MPI_COMM_WORLD);
@@ -594,6 +604,29 @@ TEST_CASE("ThermalRvePool: transactional rejection after homogenization retries 
   retried->advance_and_homogenize(0.05, 2, {T2}, MPI_COMM_WORLD);
   retried->commit_state();
 
+  // Preparation validates ReadWrite access for phi and ReadOnly access for
+  // frozen T. Repeat the rejection/retry with pool-owned borrowed vectors and
+  // check staging and plan diagnostics at each transaction boundary.
+  borrowed->save_state();
+  borrowed->advance_and_homogenize(0.1, 1, {T1}, MPI_COMM_WORLD);
+  REQUIRE(borrowed->point_result(0).staged_bytes > 0);
+  REQUIRE(borrowed->point_result(0).plan_creations == borrowed_initial.plan_creations);
+  borrowed->restore_state();
+  REQUIRE(borrowed->point_result(0).tau == Catch::Approx(0.0).margin(1.0e-15));
+  REQUIRE(borrowed->point_result(0).staged_bytes == borrowed_initial.staged_bytes);
+  borrowed->advance_and_homogenize(0.1, 1, {T1}, MPI_COMM_WORLD);
+  borrowed->commit_state();
+  REQUIRE(borrowed->point_result(0).staged_bytes > 0);
+  REQUIRE(borrowed->point_result(0).plan_creations == borrowed_initial.plan_creations);
+  borrowed->advance_and_homogenize(0.05, 2, {T2}, MPI_COMM_WORLD);
+  const auto pending_bytes = borrowed->point_result(0).staged_bytes;
+  REQUIRE(pending_bytes > 0);
+  borrowed->commit_state();
+  // An evolving trial publishes phi, never the frozen T slab.
+  REQUIRE(borrowed->point_result(0).staged_bytes ==
+          pending_bytes + cfg.rve_nx * cfg.rve_ny * sizeof(double));
+  REQUIRE(borrowed->point_result(0).plan_creations == borrowed_initial.plan_creations);
+
   const auto& a = clean->point_result(0);
   const auto& b = retried->point_result(0);
   for (int c = 0; c < 6; ++c) {
@@ -603,6 +636,16 @@ TEST_CASE("ThermalRvePool: transactional rejection after homogenization retries 
   REQUIRE(b.tau == Catch::Approx(a.tau).margin(1.0e-14));
   REQUIRE(b.phi_mean == Catch::Approx(a.phi_mean).margin(1.0e-12));
   REQUIRE(b.plan_creations == a.plan_creations);
+
+  const auto& borrowed_result = borrowed->point_result(0);
+  for (int c = 0; c < 6; ++c) {
+    REQUIRE(borrowed_result.lambda_star_sym[static_cast<std::size_t>(c)] ==
+            Catch::Approx(a.lambda_star_sym[static_cast<std::size_t>(c)]).margin(1.0e-12));
+  }
+  REQUIRE(borrowed_result.tau == Catch::Approx(a.tau).margin(1.0e-14));
+  REQUIRE(borrowed_result.phi_mean == Catch::Approx(a.phi_mean).margin(1.0e-12));
+  REQUIRE(borrowed_result.plan_creations == borrowed_initial.plan_creations);
+  REQUIRE(borrowed_result.staged_bytes > 0);
 }
 
 TEST_CASE("ThermalRvePool: transactional temperature-only updates, unchanged conductivity, and one-rank failure",
@@ -674,6 +717,64 @@ TEST_CASE("ThermalRvePool: transactional temperature-only updates, unchanged con
   pool->advance_and_homogenize(0.1, 4, {400.0}, MPI_COMM_WORLD);
   pool->commit_state();
   REQUIRE(pool->point_result(0).lambda_star_sym[0] == Catch::Approx(8.0).margin(1.0e-11));
+}
+
+TEST_CASE("ThermalRvePool: borrowed temperature-only trials preserve plans and report staging",
+          "[FFT][Multiscale]") {
+  auto cfg = transactional_base_config();
+  cfg.transactional_borrowed_fields = true;
+  cfg.init_preset = "homogeneous";
+  cfg.init_phi_mean = 1.0;
+  cfg.freeze_microstructure = true;
+  cfg.scalar_map = "Threshold";
+  cfg.phi_phase0 = -1.0;
+  cfg.phi_phase1 = 1.0;
+  cfg.clock_mode = Sloth::Multiscale::ThermalClockMode::TLambda;
+  cfg.lambda0_coef = Coefficient(
+      CustomQuantity("lambda0", "W.m-1.K-1"), Scheme::Explicit,
+      std::make_shared<Sloth::Multiscale::test_rve::LinearTempConductivity>(2.0, 0.01));
+  cfg.lambda1_coef = Coefficient(
+      CustomQuantity("lambda1", "W.m-1.K-1"), Scheme::Explicit,
+      std::make_shared<Sloth::Multiscale::test_rve::LinearTempConductivity>(6.0, 0.02));
+
+  int rank = 0;
+  MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+  const std::uint64_t gid = static_cast<std::uint64_t>(rank);
+  auto pool = Sloth::Multiscale::make_alouette_thermal_rve_pool(cfg);
+  pool->initialize(1, {gid}, {300.0}, MPI_COMM_WORLD);
+  const auto initial = pool->point_result(0);
+  REQUIRE(initial.lambda_star_sym[0] == Catch::Approx(6.0).margin(1.0e-11));
+  REQUIRE(initial.plan_creations > 0);
+  REQUIRE(initial.staged_bytes > 0);
+
+  pool->advance_and_homogenize(0.1, 1, {300.0}, MPI_COMM_WORLD);
+  REQUIRE(pool->point_result(0).plan_creations == initial.plan_creations);
+  REQUIRE(pool->point_result(0).staged_bytes > 0);
+  pool->commit_state();
+  const auto first = pool->point_result(0);
+  REQUIRE(first.plan_creations == initial.plan_creations);
+  REQUIRE(first.staged_bytes > 0);
+
+  // Frozen microstructure makes this a temperature-only update. Neither the
+  // trial nor publication may construct another solver, phase map, or cell.
+  pool->advance_and_homogenize(0.1, 2, {400.0}, MPI_COMM_WORLD);
+  REQUIRE(pool->point_result(0).plan_creations == initial.plan_creations);
+  const auto trial_bytes = pool->point_result(0).staged_bytes;
+  REQUIRE(trial_bytes > 0);
+  pool->commit_state();
+  const auto second = pool->point_result(0);
+  REQUIRE(second.lambda_star_sym[0] == Catch::Approx(8.0).margin(1.0e-11));
+  REQUIRE(second.phi_mean == Catch::Approx(initial.phi_mean).margin(1.0e-14));
+  REQUIRE(second.plan_creations == initial.plan_creations);
+  // A zero-duration trial commits the tensor without publishing either field.
+  REQUIRE(second.staged_bytes == trial_bytes);
+
+  pool->advance_and_homogenize(0.1, 3, {400.0}, MPI_COMM_WORLD);
+  pool->commit_state();
+  const auto third = pool->point_result(0);
+  REQUIRE(third.lambda_star_sym[0] == Catch::Approx(8.0).margin(1.0e-11));
+  REQUIRE(third.plan_creations == initial.plan_creations);
+  REQUIRE(third.staged_bytes > 0);
 }
 
 TEST_CASE("ThermalRvePool: transactional cadence skips preserve accepted diagnostics",
@@ -757,6 +858,14 @@ TEST_CASE("ThermalRvePool: transactional temperature refresh overrides cadence",
 
 TEST_CASE("ThermalRvePool: transactional path refuses unmatched options loudly",
           "[FFT][Multiscale]") {
+  // Borrowed storage cannot enable transactions implicitly.
+  {
+    auto cfg = transactional_base_config();
+    cfg.transactional_trials = false;
+    cfg.transactional_borrowed_fields = true;
+    REQUIRE_THROWS_AS(Sloth::Multiscale::make_alouette_thermal_rve_pool(cfg),
+                      std::invalid_argument);
+  }
   // Native models such as spinodal_ch keep the legacy path.
   {
     auto cfg = transactional_base_config();
@@ -813,7 +922,9 @@ TEST_CASE("ThermalRvePool: transactional heterogeneous seeds and empty ranks",
 TEST_CASE("ThermalRvePool: transactional trials preserve the coupled macro checkpoint",
           "[FFT][Multiscale]") {
   using namespace Sloth2D;
-  const auto run_first_step = [](double initial_dt, std::vector<double>& attempts) {
+  const bool borrowed = GENERATE(false, true);
+  CAPTURE(borrowed);
+  const auto run_first_step = [borrowed](double initial_dt, std::vector<double>& attempts) {
     SPA spatial("InlineSquareWithQuadrangles", 1, 0, std::make_tuple(4, 2, 1.0, 1.0));
     auto bdr = {Boundary("lower", 0, "Neumann"), Boundary("right", 1, "Neumann"),
                 Boundary("upper", 2, "Neumann"), Boundary("left", 3, "Neumann")};
@@ -829,6 +940,7 @@ TEST_CASE("ThermalRvePool: transactional trials preserve the coupled macro check
         Parameter("freeze_microstructure", true), Parameter("lambda0", 1.0),
         Parameter("lambda1", 5.0), Parameter("scalar_map", std::string("Threshold")),
         Parameter("transactional_trials", true),
+        Parameter("transactional_borrowed_fields", borrowed),
         Parameter("micro_equation_system_json", std::string(kTransactionalEquationJson)));
     int commits = 0;
     TrackedFe2 fe2(rve_params, upstream, commits);

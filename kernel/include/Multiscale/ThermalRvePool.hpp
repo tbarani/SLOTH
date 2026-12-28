@@ -78,13 +78,18 @@ struct ThermalRveConfig {
   int update_cadence{1};
 
   /// Opt-in transactional alouette::ThermalRve trials (ALOUETTE_MIGRATION_PLAN phase 3):
-  /// owning assembled-equation Host RVEs driven through beginTrial()/accept()/discard()
+  /// assembled-equation Host RVEs driven through beginTrial()/accept()/discard()
   /// with typed conductivity results. Requires micro_equation_system_json, the WillotFD
   /// green operator and use_anderson; unmatched options are refused loudly and keep the
   /// legacy path. SLOTH retains clock and cadence bookkeeping, including intentional
   /// cadence skips and zero-duration trials. Default false preserves the legacy
   /// checkpoint/restore behavior.
   bool transactional_trials{false};
+  /// Opt-in pool-owned borrowed Host storage for transactional FieldState.
+  /// Stable backing vectors are bound by name with ReadWrite access for evolved
+  /// fields and ReadOnly access for frozen inputs. Requires transactional_trials;
+  /// default false retains owning FieldState storage.
+  bool transactional_borrowed_fields{false};
 
   std::uint64_t global_seed{42};
   bool homogeneous_seed{false};
@@ -123,6 +128,10 @@ struct ThermalRvePointResult {
   /// transactional path; conductivity-only refreshes must not increment it. Zero on
   /// the legacy path.
   std::uint64_t plan_creations{0};
+  /// Bytes copied into or out of staging for the latest transactional trial.
+  /// The accepted value includes publication copies after commit; zero on the
+  /// legacy path.
+  std::uint64_t staged_bytes{0};
 };
 
 /**

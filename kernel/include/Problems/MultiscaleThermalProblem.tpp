@@ -172,6 +172,8 @@ inline Sloth::Multiscale::ThermalRveConfig read_rve_config(
       std::max(1, params.template get_param_value_or_default<int>("update_cadence", 1));
   cfg.transactional_trials =
       params.template get_param_value_or_default<bool>("transactional_trials", false);
+  cfg.transactional_borrowed_fields =
+      params.template get_param_value_or_default<bool>("transactional_borrowed_fields", false);
   const int seed_int = params.template get_param_value_or_default<int>("global_seed", 42);
   if (seed_int < 0) {
     throw std::invalid_argument("MultiscaleThermalProblem: global_seed must be non-negative.");

@@ -31,9 +31,13 @@ zero staged copies and bytes on one, two and four ranks.
   plan creation, not the backend's internal FFTW planning.
 - `Unit_FFTReviewChecks` exercises frozen aliases, rebinding and ABM retry.
   Aliasing is not a measurement of total copy traffic.
-- `Unit_ThermalRvePool` exercises owning transactional points. Borrowed
-  publication/retry and temperature-only plan counts are checked by the
-  installed `sloth_rve` consumer, not through the SLOTH pool.
+- `Unit_ThermalRvePool` compares borrowed rejection/retry against clean
+  owning trajectories and checks temperature-only plan counts and staging.
+  Set `transactional_trials=true` and `transactional_borrowed_fields=true`
+  to bind pool-owned Host buffers. The latter defaults to false. Trials
+  with evolution stage rollback data and publish only the evolved phase,
+  not frozen `T`. Zero-duration trials publish no fields. The coupled
+  macro checkpoint test runs in both modes.
 
 Reproduce on the unstripped GCC Host build (omit the launcher for np1).
 The constructor symbol excludes moves; `ignore` counts hits without stopping.
