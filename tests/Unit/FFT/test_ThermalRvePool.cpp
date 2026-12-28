@@ -29,8 +29,11 @@
 
 #include <mpi.h>
 
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
+#include <iostream>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -974,5 +977,294 @@ TEST_CASE("ThermalRvePool: transactional trials preserve the coupled macro check
     REQUIRE(clean[e] == Catch::Approx(0.25));
     REQUIRE(retried[e] == Catch::Approx(clean[e]));
   }
+}
+
+// Opt in with the [sloth-rve-benchmark] tag. Optional environment overrides:
+// SLOTH_RVE_BENCH_N=16, SLOTH_RVE_BENCH_STEPS=8, SLOTH_RVE_BENCH_POINTS=2.
+// Limits are 128, 4096 and 256 respectively; MPI sizes above 8 are skipped.
+TEST_CASE("ThermalRvePool: 3D heterogeneous owning/borrowed transaction benchmark",
+          "[.][FFT][Multiscale][sloth-rve-benchmark]") {
+  using Result = Sloth::Multiscale::ThermalRvePointResult;
+  using Pool = Sloth::Multiscale::ThermalRvePool;
+  using Clock = std::chrono::steady_clock;
+  constexpr double kTensorEpsilon = 1.0e-10;
+  constexpr double kTensorMargin = 1.0e-11;
+  constexpr double kTauMargin = 1.0e-12;
+
+  int rank = 0;
+  int size = 1;
+  MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+  MPI_Comm_size(MPI_COMM_WORLD, &size);
+  if (size > 8) {
+    if (rank == 0) {
+      std::cout << "SLOTH_RVE_BENCH_SKIP mpi_size=" << size << " maximum=8" << std::endl;
+    }
+    return;
+  }
+
+  const auto env_positive = [](const char* name, std::size_t fallback,
+                               unsigned long long maximum) {
+    const char* text = std::getenv(name);
+    if (text == nullptr || text[0] == 0) return fallback;
+    std::size_t used = 0;
+    const unsigned long long value = std::stoull(text, &used);
+    if (text[used] != 0 || value == 0 || value > maximum) {
+      throw std::invalid_argument(std::string("invalid value for ") + name);
+    }
+    return static_cast<std::size_t>(value);
+  };
+  const std::size_t n = env_positive("SLOTH_RVE_BENCH_N", 16, 128);
+  const std::size_t steps = env_positive("SLOTH_RVE_BENCH_STEPS", 8, 4096);
+  const std::size_t points = env_positive("SLOTH_RVE_BENCH_POINTS", 2, 256);
+  CAPTURE(n, steps, points, rank, size);
+
+  auto owning_cfg = transactional_base_config();
+  owning_cfg.rve_dim = 3;
+  owning_cfg.rve_nx = static_cast<int>(n);
+  owning_cfg.rve_ny = static_cast<int>(n);
+  owning_cfg.rve_nz = static_cast<int>(n);
+  owning_cfg.rve_lx = static_cast<double>(n);
+  owning_cfg.rve_ly = static_cast<double>(n);
+  owning_cfg.rve_lz = static_cast<double>(n);
+  owning_cfg.init_preset = "spinodal_noise";
+  owning_cfg.init_phi_mean = 0.0;
+  owning_cfg.init_noise_amp = 0.1;
+  owning_cfg.global_seed = 1729;
+  owning_cfg.homogeneous_seed = false;
+  owning_cfg.freeze_microstructure = false;
+  owning_cfg.clock_mode = Sloth::Multiscale::ThermalClockMode::TLambda;
+  owning_cfg.rve_dt_max = 0.015;
+  owning_cfg.micro_substeps = 2;
+  owning_cfg.update_cadence = 1;
+  owning_cfg.T_min = 250.0;
+  owning_cfg.T_max = 600.0;
+  owning_cfg.lambda0_coef = Coefficient(
+      CustomQuantity("lambda0", "W.m-1.K-1"), Scheme::Explicit,
+      std::make_shared<Sloth::Multiscale::test_rve::LinearTempConductivity>(2.0, 0.01));
+  owning_cfg.lambda1_coef = Coefficient(
+      CustomQuantity("lambda1", "W.m-1.K-1"), Scheme::Explicit,
+      std::make_shared<Sloth::Multiscale::test_rve::LinearTempConductivity>(6.0, 0.02));
+  auto borrowed_cfg = owning_cfg;
+  borrowed_cfg.transactional_borrowed_fields = true;
+
+  std::vector<std::uint64_t> gids(points);
+  std::vector<double> initial_T(points);
+  for (std::size_t p = 0; p < points; ++p) {
+    gids[p] = static_cast<std::uint64_t>(rank) * static_cast<std::uint64_t>(points) +
+              static_cast<std::uint64_t>(p) + 1;
+    initial_T[p] =
+        300.0 + 10.0 * static_cast<double>((static_cast<std::size_t>(rank) + p) % 4);
+  }
+
+  if (rank == 0) {
+    std::cout << "SLOTH_RVE_BENCH_META grid=" << n << "x" << n << "x" << n
+              << " steps=" << steps << " points_per_rank=" << points << " mpi_size=" << size
+              << " seed=1729 rollback_stride=3 dt_schedule=0.02/0.03/0.04"
+              << " T_schedule=300+15*((5*step+p+rank)%8) rejected_dt=1.5*dt+0.005"
+              << " rejected_T=T+20 env=SLOTH_RVE_BENCH_N,SLOTH_RVE_BENCH_STEPS,"
+                 "SLOTH_RVE_BENCH_POINTS"
+              << " tensor_epsilon=" << kTensorEpsilon << " tensor_margin=" << kTensorMargin
+              << " tau_margin=" << kTauMargin
+              << " timing=rank_local_steady_clock_us minmax=local_rves" << std::endl;
+  }
+
+  struct Timing {
+    double setup_us{0.0};
+    double steady_us{0.0};
+    double rollback_us{0.0};
+    std::size_t rollbacks{0};
+  };
+  Timing clean_timing;
+  Timing owning_timing;
+  Timing borrowed_timing;
+
+  const auto duration_us = [](Clock::time_point start, Clock::time_point end) {
+    return std::chrono::duration<double, std::micro>(end - start).count();
+  };
+  const auto elapsed_us = [&](Clock::time_point start) {
+    return duration_us(start, Clock::now());
+  };
+  const auto make_pool = [&](const Sloth::Multiscale::ThermalRveConfig& cfg, Timing& timing) {
+    const auto start = Clock::now();
+    auto pool = Sloth::Multiscale::make_alouette_thermal_rve_pool(cfg);
+    pool->initialize(points, gids, initial_T, MPI_COMM_WORLD);
+    timing.setup_us = elapsed_us(start);
+    return pool;
+  };
+
+  auto clean = make_pool(owning_cfg, clean_timing);
+  auto owning = make_pool(owning_cfg, owning_timing);
+  auto borrowed = make_pool(borrowed_cfg, borrowed_timing);
+
+  const auto snapshot = [](const Pool& pool) {
+    std::vector<Result> values;
+    values.reserve(pool.local_size());
+    for (std::size_t p = 0; p < pool.local_size(); ++p) {
+      values.push_back(pool.point_result(p));
+    }
+    return values;
+  };
+  const auto require_parity = [&](const Result& expected, const Result& actual) {
+    for (int c = 0; c < 6; ++c) {
+      CAPTURE(c);
+      REQUIRE(actual.lambda_star_sym[static_cast<std::size_t>(c)] ==
+              Catch::Approx(expected.lambda_star_sym[static_cast<std::size_t>(c)])
+                  .epsilon(kTensorEpsilon)
+                  .margin(kTensorMargin));
+    }
+    REQUIRE(actual.tau == Catch::Approx(expected.tau).margin(kTauMargin));
+    REQUIRE(actual.phi_mean == Catch::Approx(expected.phi_mean)
+                                   .epsilon(kTensorEpsilon)
+                                   .margin(kTensorMargin));
+  };
+  const auto check_diagnostics = [&](const std::vector<Result>& current,
+                                     const std::vector<Result>& initial) {
+    REQUIRE(current.size() == initial.size());
+    for (std::size_t p = 0; p < current.size(); ++p) {
+      CAPTURE(p);
+      REQUIRE(initial[p].plan_creations > 0);
+      REQUIRE(current[p].plan_creations == initial[p].plan_creations);
+      REQUIRE(current[p].staged_bytes > 0);
+    }
+  };
+
+  const auto clean_initial = snapshot(*clean);
+  const auto owning_initial = snapshot(*owning);
+  const auto borrowed_initial = snapshot(*borrowed);
+  check_diagnostics(clean_initial, clean_initial);
+  check_diagnostics(owning_initial, owning_initial);
+  check_diagnostics(borrowed_initial, borrowed_initial);
+  bool heterogeneous = false;
+  for (std::size_t p = 0; p < points; ++p) {
+    CAPTURE(p);
+    require_parity(clean_initial[p], owning_initial[p]);
+    require_parity(clean_initial[p], borrowed_initial[p]);
+    REQUIRE(owning_initial[p].plan_creations == clean_initial[p].plan_creations);
+    REQUIRE(borrowed_initial[p].plan_creations == clean_initial[p].plan_creations);
+    if (p > 0) {
+      heterogeneous = heterogeneous ||
+                      std::abs(clean_initial[p].phi_mean - clean_initial[0].phi_mean) > 1.0e-12;
+      for (int c = 0; c < 6; ++c) {
+        heterogeneous = heterogeneous ||
+                        std::abs(clean_initial[p].lambda_star_sym[static_cast<std::size_t>(c)] -
+                                 clean_initial[0].lambda_star_sym[static_cast<std::size_t>(c)]) >
+                            1.0e-12;
+      }
+    }
+  }
+  if (points > 1) REQUIRE(heterogeneous);
+
+  const auto step_dt = [](std::size_t step) {
+    return 0.02 + 0.01 * static_cast<double>(step % 3);
+  };
+  const auto make_temperatures = [&](std::size_t step, bool rejected) {
+    std::vector<double> values(points);
+    for (std::size_t p = 0; p < points; ++p) {
+      const std::size_t phase =
+          (step * 5 + p + static_cast<std::size_t>(rank)) % 8;
+      values[p] = 300.0 + 15.0 * static_cast<double>(phase) + (rejected ? 20.0 : 0.0);
+    }
+    return values;
+  };
+
+  const auto run_retry_step = [&](const char* mode, Pool& pool, Timing& timing,
+                                  const std::vector<Result>& initial, std::size_t step,
+                                  const std::vector<Result>& clean_actual) {
+    CAPTURE(mode, step);
+    pool.save_state();
+    const double dt = step_dt(step);
+    const auto temperatures = make_temperatures(step, false);
+    if (step % 3 == 0) {
+      const auto before = snapshot(pool);
+      const auto rejected_temperatures = make_temperatures(step, true);
+      const double rejected_dt = 1.5 * dt + 0.005;
+      const auto start = Clock::now();
+      pool.advance_and_homogenize(rejected_dt, static_cast<int>(step + 1),
+                                  rejected_temperatures, MPI_COMM_WORLD);
+      const auto advance_end = Clock::now();
+      const auto rejected = snapshot(pool);
+      check_diagnostics(rejected, initial);
+      const auto restore_start = Clock::now();
+      pool.restore_state();
+      timing.rollback_us += duration_us(start, advance_end) + elapsed_us(restore_start);
+      ++timing.rollbacks;
+
+      const auto restored = snapshot(pool);
+      for (std::size_t p = 0; p < points; ++p) {
+        CAPTURE(p);
+        require_parity(before[p], restored[p]);
+        REQUIRE(restored[p].staged_bytes == before[p].staged_bytes);
+        REQUIRE(restored[p].plan_creations == before[p].plan_creations);
+        REQUIRE(restored[p].cell_iters == before[p].cell_iters);
+        REQUIRE(restored[p].cell_residual == before[p].cell_residual);
+      }
+    }
+
+    const auto start = Clock::now();
+    pool.advance_and_homogenize(dt, static_cast<int>(step + 1), temperatures, MPI_COMM_WORLD);
+    pool.commit_state();
+    timing.steady_us += elapsed_us(start);
+    const auto actual = snapshot(pool);
+    check_diagnostics(actual, initial);
+    for (std::size_t p = 0; p < points; ++p) {
+      CAPTURE(p);
+      require_parity(clean_actual[p], actual[p]);
+    }
+  };
+
+  for (std::size_t step = 0; step < steps; ++step) {
+    CAPTURE(step);
+    clean->save_state();
+    const double dt = step_dt(step);
+    const auto temperatures = make_temperatures(step, false);
+    const auto start = Clock::now();
+    clean->advance_and_homogenize(dt, static_cast<int>(step + 1), temperatures, MPI_COMM_WORLD);
+    clean->commit_state();
+    clean_timing.steady_us += elapsed_us(start);
+    const auto clean_actual = snapshot(*clean);
+    check_diagnostics(clean_actual, clean_initial);
+    run_retry_step("retry_owning", *owning, owning_timing, owning_initial, step, clean_actual);
+    run_retry_step("retry_borrowed", *borrowed, borrowed_timing, borrowed_initial, step,
+                   clean_actual);
+  }
+
+  const auto output_mode = [&](const char* mode, const Pool& pool, const Timing& timing) {
+    const auto final = snapshot(pool);
+    std::uint64_t plans_min = final[0].plan_creations;
+    std::uint64_t plans_max = final[0].plan_creations;
+    std::uint64_t bytes_min = final[0].staged_bytes;
+    std::uint64_t bytes_max = final[0].staged_bytes;
+    for (std::size_t p = 1; p < points; ++p) {
+      plans_min = final[p].plan_creations < plans_min ? final[p].plan_creations : plans_min;
+      plans_max = final[p].plan_creations > plans_max ? final[p].plan_creations : plans_max;
+      bytes_min = final[p].staged_bytes < bytes_min ? final[p].staged_bytes : bytes_min;
+      bytes_max = final[p].staged_bytes > bytes_max ? final[p].staged_bytes : bytes_max;
+    }
+    const double point_count = static_cast<double>(points);
+    const double rollback_count = static_cast<double>(timing.rollbacks);
+    const double rollback_per_retry =
+        timing.rollbacks == 0 ? 0.0 : timing.rollback_us / (point_count * rollback_count);
+    const std::string line =
+        std::string("SLOTH_RVE_BENCH rank=") + std::to_string(rank) +
+        " size=" + std::to_string(size) + " mode=" + mode +
+        " grid=" + std::to_string(n) + "x" + std::to_string(n) + "x" + std::to_string(n) +
+        " points_per_rank=" + std::to_string(points) +
+        " steps=" + std::to_string(steps) +
+        " rollbacks=" + std::to_string(timing.rollbacks) +
+        " setup_us_per_rve=" + std::to_string(timing.setup_us / point_count) +
+        " steady_us_per_rve=" + std::to_string(timing.steady_us / point_count) +
+        " steady_us_per_rve_step=" +
+        std::to_string(timing.steady_us / (point_count * static_cast<double>(steps))) +
+        " rollback_us_per_rve=" + std::to_string(timing.rollback_us / point_count) +
+        " rollback_us_per_rve_retry=" + std::to_string(rollback_per_retry) +
+        " plans_last_min=" + std::to_string(plans_min) +
+        " plans_last_max=" + std::to_string(plans_max) +
+        " staged_bytes_last_min=" + std::to_string(bytes_min) +
+        " staged_bytes_last_max=" + std::to_string(bytes_max);
+    std::cout << line << std::endl;
+  };
+  output_mode("clean_owning", *clean, clean_timing);
+  output_mode("retry_owning", *owning, owning_timing);
+  output_mode("retry_borrowed", *borrowed, borrowed_timing);
 }
 #endif

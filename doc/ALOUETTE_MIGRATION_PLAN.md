@@ -51,6 +51,27 @@ mpiexec -np 2 gdb -nx -batch \
   -ex run -ex 'info breakpoints' --args "$build/tests/Unit/Unit_FFTRuntime" '[GradientParity]'
 ```
 
+### Heterogeneous 3D transactions
+
+The hidden `[sloth-rve-benchmark]` case compares clean owning, retried
+owning and retried borrowed trajectories. Both 16³ (np1, 8 steps) and
+24³ (np8, 16 steps) passed for two points per rank with varying temperature
+and rejected trials. All six tensor components and phase mean use relative
+`1e-10` or absolute `1e-11` tolerance; the clock uses `1e-12` absolute.
+
+```sh
+mpiexec -np 1 "$build/tests/Unit/Unit_ThermalRvePool" '[sloth-rve-benchmark]'
+SLOTH_RVE_BENCH_N=24 SLOTH_RVE_BENCH_STEPS=16 mpiexec -np 8 \
+  "$build/tests/Unit/Unit_ThermalRvePool" '[sloth-rve-benchmark]'
+```
+
+In the 24³ run, the last accepted trial staged 774144 bytes per owning
+point vs 442368 borrowed (43% less), with three plan owners throughout.
+Median rank-local accepted-step times for the two retry paths were
+102.7 vs 103.2 ms per RVE. These are shared-host observations, not
+scaling measurements. Keep borrowed fields opt-in: staging dropped,
+but this run showed no speedup.
+
 ### Batching decision
 
 Keep the SLOTH pool scalar. The installed `ThermalRveBatch` consumer
