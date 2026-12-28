@@ -178,14 +178,16 @@ int main(int argc, char* argv[]) {
 
     mfem::ParGridFunction gf_t(vars_t[0].get_fespace());
     gf_t.SetFromTrueDofs(vars_t[0].get_unknown());
-    const double t_min = gf_t.Min();
-    const double t_max = gf_t.Max();
+    double t_min = gf_t.Min();
+    double t_max = gf_t.Max();
+    MPI_Allreduce(MPI_IN_PLACE, &t_min, 1, MPI_DOUBLE, MPI_MIN, MPI_COMM_WORLD);
+    MPI_Allreduce(MPI_IN_PLACE, &t_max, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
     if (mfem::Mpi::Root()) {
       std::cout << "[multiscale_thermal_fe2] T=[" << t_min << ", " << t_max
                 << "] tau=[" << global_tau_min << ", " << global_tau_max << "]" << std::endl;
     }
-    ok = ok && std::isfinite(t_min) && std::isfinite(t_max) && (t_min >= T_left - 1.0e-6) &&
-         (t_max <= T_right + 1.0e-6) && (global_tau_max > global_tau_min * 1.1);
+    ok = ok && (std::abs(t_min - T_left) <= 1.0e-6) &&
+         (std::abs(t_max - T_right) <= 1.0e-6) && (global_tau_max > global_tau_min * 1.1);
   }
 
   Profiling::getInstance().print();

@@ -165,8 +165,10 @@ int main(int argc, char* argv[]) {
   gf_t.SetFromTrueDofs(vars_heat[0].get_unknown());
   mfem::ParGridFunction gf_c_final(vars_ch[0].get_fespace());
   gf_c_final.SetFromTrueDofs(vars_ch[0].get_unknown());
-  const double t_min = gf_t.Min();
-  const double t_max = gf_t.Max();
+  double t_min = gf_t.Min();
+  double t_max = gf_t.Max();
+  MPI_Allreduce(MPI_IN_PLACE, &t_min, 1, MPI_DOUBLE, MPI_MIN, MPI_COMM_WORLD);
+  MPI_Allreduce(MPI_IN_PLACE, &t_max, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
   const double t_mean = integrate_field(gf_t) / domain_area;
   mfem::GridFunctionCoefficient c0_coef(&gf_c0);
   const double c_change_l2 = gf_c_final.ComputeL2Error(c0_coef);
@@ -208,8 +210,8 @@ int main(int argc, char* argv[]) {
               << " lyap0=" << lyap0 << " lyap=" << lyap << " dc_L2=" << c_change_l2
               << " dT_vs_frozen_L2=" << coupling_diff_l2 << std::endl;
   }
-  ok = std::isfinite(t_min) && std::isfinite(t_max) && (t_min >= T_left - 1.0e-6) &&
-       (t_max <= T_right + 1.0e-6) && std::isfinite(t_mean) &&
+  ok = (std::abs(t_min - T_left) <= 1.0e-6) && (std::abs(t_max - T_right) <= 1.0e-6) &&
+       std::isfinite(t_mean) &&
        (std::abs(t_mean - 0.5 * (T_left + T_right)) < 1.0e-6) && std::isfinite(mass0) &&
        std::isfinite(mass) && (std::abs(mass - mass0) < 1.0e-10) && std::isfinite(lyap0) &&
        std::isfinite(lyap) && (lyap < lyap0) && (c_change_l2 > 1.0e-3) &&
