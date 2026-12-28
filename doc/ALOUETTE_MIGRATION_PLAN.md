@@ -2,6 +2,39 @@
 
 ## Host verification record (2026-12-28)
 
+**Closed for fixed-mesh Host coupling.** The final focused run passed
+30/30 CTest entries (`ctest --test-dir "$build" -V --timeout 90
+--no-tests=error -R 'FFT|ThermalRvePool'`, one OpenMP thread per rank).
+Interpolation optimization and performance research, including threaded
+RVE scheduling, are separate work. Stateful RVE migration across macro
+mesh changes, GPU execution and MGIS remain outside this qualification.
+
+### End-to-end 3D thermal FE²
+
+`FFT3DMultiscaleThermalFE2` and its `_np4` variant reproduced the linear
+temperature solution with L² errors `3.46e-14` and `1.57e-11` respectively
+(limit `1e-9`), with zero homogeneous conductivity tensor error.
+The transient case rejected steps of 0.4 and 0.2 after both the RVE trial
+and heat solve. Owning and borrowed retries matched the clean six-step
+schedule at 0.1: final temperature DOFs within `1e-9`, all six tensor
+components within `1e-10`, clocks and phase means within `1e-12` at each
+commit. Both rank counts reported T `[350, 550]` and temperature-dependent
+micro clocks `[0.364676, 0.891802]`.
+
+### Regression and MPI reporting
+
+The Host regression at `955f858` with the 3D pool qualification edits
+passed 332/332 cumulatively. Six timeouts and six dependent comparisons
+required reruns with isolated CPU resources and fresh output directories.
+No numerical tolerances were relaxed.
+
+At `1cee322` the two 2D coupling examples reduce temperature extrema
+across MPI ranks and require both Dirichlet limits within `1e-6`.
+The four serial and np4 cases passed with identical reported ranges:
+`[300, 350]` for CH/heat and `[350, 550]` for thermal FE².
+
+### Initial Host baseline
+
 SLOTH `203f470` with the local FFT, multiscale and test edits, Alouette
 `8893c2c` (no tracked edits). Release, C++20, Host, Open MPI 4.1.8,
 `SLOTH_USE_ALOUETTE=ON`, `OMP_NUM_THREADS=1`, `OMP_PROC_BIND=false`.
@@ -132,11 +165,11 @@ build=build-alouette-host
 cmake -S . -B "$build" -DSLOTH_USE_ALOUETTE=ON \
   -DAlouette_DIR="${Alouette_DIR:?set the installed Alouette package directory}"
 cmake --build "$build" -j12 --target Unit_FFTRuntime Unit_FFTReviewChecks \
-  Unit_ThermalRvePool FFT2DCoupledCHHeat FFT2DMultiscaleThermalFE2
+  Unit_ThermalRvePool FFT2DCoupledCHHeat FFT2DMultiscaleThermalFE2 FFT3DMultiscaleThermalFE2
 "$build/tests/Unit/Unit_FFTReviewChecks" --list-tests | grep -E 'equation-system JSON|equation bindings match'
 "$build/tests/Unit/Unit_ThermalRvePool" --list-tests | grep 'frozen macro T'
 ctest --test-dir "$build" --output-on-failure --no-tests=error \
-  -R '^(Unit\.(FFTRuntime|FFTReviewChecks|ThermalRvePool)\.np|FFT2D(CoupledCHHeat|MultiscaleThermalFE2))'
+  -R '^(Unit\.(FFTRuntime|FFTReviewChecks|ThermalRvePool)\.np|FFT2DCoupledCHHeat|FFT[23]DMultiscaleThermalFE2)'
 ```
 
 Both listings must match: without `alouette/equations/Runtime.h`, the
