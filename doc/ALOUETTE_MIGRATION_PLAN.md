@@ -24,13 +24,28 @@ zero staged copies and bytes on one, two and four ranks.
 - The grand-potential reference uses a direct DFT (`5e-9` maximum error).
   Both first derivatives pass through real fields before divergence, so
   neither retains an imaginary Nyquist component. The implicit Laplacian
-  still includes Nyquist. The repeated-step check counts Alouette field
-  allocations, not FFT plan creations.
+  still includes Nyquist. The repeated-step test counts field allocations.
+  Separately, on `d3c9832`, GDB counted 26 spectral engine factory calls,
+  26 non-move `FieldFft` constructions and 48 gradient calls per rank at
+  both np1 and np2 (90 assertions passed per rank). This checks Alouette
+  plan creation, not the backend's internal FFTW planning.
 - `Unit_FFTReviewChecks` exercises frozen aliases, rebinding and ABM retry.
   Aliasing is not a measurement of total copy traffic.
 - `Unit_ThermalRvePool` exercises owning transactional points. Borrowed
   publication/retry and temperature-only plan counts are checked by the
   installed `sloth_rve` consumer, not through the SLOTH pool.
+
+Reproduce on the unstripped GCC Host build (omit the launcher for np1).
+The constructor symbol excludes moves; `ignore` counts hits without stopping.
+
+```sh
+mpiexec -np 2 gdb -nx -batch \
+  -ex 'break Sloth::FFT::make_alouette_spectral_engine' \
+  -ex 'break _ZN8alouette8FieldFftC1ENS_7FftKindESt5arrayIiLm3EEPvNS_13ExecutionKindENS_15DeviceTransportE' \
+  -ex 'break alouette::SpectralOperators::gradient' \
+  -ex 'ignore 1 10000' -ex 'ignore 2 10000' -ex 'ignore 3 10000' \
+  -ex run -ex 'info breakpoints' --args "$build/tests/Unit/Unit_FFTRuntime" '[GradientParity]'
+```
 
 ### Batching decision
 
