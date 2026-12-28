@@ -1,9 +1,12 @@
 # Alouette Host adapter migration plan
 
-**Status: proposed.** The baseline is SLOTH `623d78c` **plus the local
-equation-system and thermal-pool changes**, against installed Alouette
-`1d56f6b`. The existing adapters passed the 10 downstream tests below.
-That establishes compatibility, not adoption of the new APIs.
+**Status: in progress.** Rebaseline SLOTH `3eaff69` plus local spectral,
+thermal, mechanics and RVE pool changes against an installed Alouette with the transaction
+fixes after `1d56f6b`. The original ten downstream passes were for `623d78c`
+plus local changes. Compatibility alone does not establish migration parity.
+Line references and replacement instructions below describe the committed
+baseline. Where local changes already use the new APIs, apply the acceptance
+checks to those changes rather than replacing them again.
 
 Keep the in-process C++20 `alouette::core` boundary. SLOTH owns FE projection,
 macro time, coupling order, acceptance and output. Alouette owns distributed
@@ -17,7 +20,7 @@ as the reference for phases 4 and 5.
 ## 0. Preserve and measure the baseline
 
 Record `git rev-parse HEAD`, `git status --short` and the working-tree diff
-in both repositories. Preserve the untracked [equation examples](../tests/FFT/README.md)
+in both repositories. Preserve the tracked [equation examples](../tests/FFT/README.md)
 as well as the modified adapters and tests. Do not reset the working tree.
 Use one compatible Host MPI/Kokkos/heFFTe environment. Run Alouette's
 installed consumers as described in `docs/SLOTH_HOST_VERIFICATION.md` in
@@ -33,7 +36,7 @@ cmake -S . -B "$build" -DSLOTH_USE_ALOUETTE=ON \
   -DAlouette_DIR="${Alouette_DIR:?set the installed Alouette package directory}"
 cmake --build "$build" -j12 --target Unit_FFTRuntime Unit_FFTReviewChecks \
   Unit_ThermalRvePool FFT2DCoupledCHHeat FFT2DMultiscaleThermalFE2
-"$build/tests/Unit/Unit_FFTReviewChecks" --list-tests | grep 'equation-system JSON'
+"$build/tests/Unit/Unit_FFTReviewChecks" --list-tests | grep -E 'equation-system JSON|equation bindings match'
 "$build/tests/Unit/Unit_ThermalRvePool" --list-tests | grep 'frozen macro T'
 ctest --test-dir "$build" --output-on-failure --no-tests=error \
   -R '^(Unit\.(FFTRuntime|FFTReviewChecks|ThermalRvePool)\.np|FFT2D(CoupledCHHeat|MultiscaleThermalFE2))'
@@ -51,6 +54,8 @@ In [AlouetteSpectralBackend.cpp](../kernel/src/FFT/AlouetteSpectralBackend.cpp)
 `solver_->spectralOperators().gradient(...)`. Pass the solver-owned operator
 to the native model where it currently receives the auxiliary plan. Keep its
 lifetime within the solver's and serialize access to the shared workspace.
+Wrap contiguous slabs in `Field` views and supply three outputs even in 2D.
+Coordinate local recovery errors before entering the collective gradient.
 
 Use the configured two-thirds filter for grand-potential fluxes and **no
 filter** for variational energy diagnostics. Compare both paths before
@@ -93,10 +98,10 @@ Change [AlouetteThermalRvePool.cpp](../kernel/src/Multiscale/AlouetteThermalRveP
 
 | Stage | Adapter action |
 |---|---|
-| Setup | Construct `SpectralEvolutionProblem`, `HomogenizationProblem`, `FieldState` and `ThermalRve` per point. Call `prepare()` on an explicit `MPI_COMM_SELF` context. Establish the initial effective tensor before the first macro step. |
-| Trial | Call `beginTrial()`, then set the optional uniform input with `setTrialTemperature()` and configure `setTrialSubsteps()`. |
+| Setup | Construct `SpectralEvolutionProblem`, `HomogenizationProblem`, `FieldState` and `ThermalRve` per point. Pass an explicit `MPI_COMM_SELF` context to the RVE constructor, then call `prepare()`. Establish the initial effective tensor before the first macro step. |
+| Trial | Call `beginTrial(d_tau)`, then set the optional frozen input with `setTrialTemperature(T)` and configure `setTrialSubsteps(n)`. |
 | Evolution | Call `advance(tau, d_tau)` using SLOTH's micro-clock law. Hold temperature fixed across substeps. |
-| Properties | Evaluate SLOTH coefficients, call `setTrialConductivity()` and `homogenize()`, then expose `trialConductivityResult()` to downstream macro problems. Reevaluate after any further advance. |
+| Properties | Evaluate SLOTH coefficients, call `setTrialConductivity(k0, k1)` and `homogenize(tau, d_tau)`, then expose `trialConductivityResult()` to downstream macro problems. Reevaluate after any input change or further advance. |
 | Macro decision | Call `accept()` only on macro acceptance. On rejection or failure call `discard()` and retry from the same accepted state. |
 
 Keep global point IDs, deterministic seeds, temperature feedback, cadence and
@@ -106,10 +111,12 @@ collective from inside a rank-local point.
 
 **Resolve before switching defaults:**
 
-- Frozen microstructure and zero clock rate must not require a fictitious
-  positive evolution step. Preserve SLOTH's clock bookkeeping.
+- For frozen microstructure or zero clock rate, use `beginTrial(0)`, skip
+  `setTrialSubsteps` and `advance`, and call `homogenize(tau, 0)` when needed. Preserve SLOTH's
+  clock bookkeeping independently of whether a tensor is recomputed.
 - Temperature-dependent conductivity can force homogenization off cadence.
-  Do not rely solely on Alouette's internal cadence.
+  An explicit conductivity override forces evaluation. Do not set one
+  unconditionally if SLOTH intends to reuse the accepted tensor.
 - The current Alouette problem uses WillotFD, harmonic faces and Anderson
   acceleration. Retain the existing path for unmatched options and native
   models such as `spinodal_ch`.
@@ -126,12 +133,14 @@ account for trial staging.
 
 Replace manual RVE column assembly in `AlouetteThermalRvePool.cpp:478–506`
 with the typed conductivity result, preserving SLOTH's symmetric six-component
-output convention. Then evaluate `ThermalCell::solveConductivityTensor()` in
+output convention. Verify `ThermalCell::solveConductivityTensor(max_iter, eta_tol)` in
 [AlouetteThermalBackend.cpp](../kernel/src/FFT/AlouetteThermalBackend.cpp)
 (318–355). Preserve the requested active load for subsequent field export;
 a tensor sweep alone can leave a different load active.
 
-Use `MechanicsCell::solveStiffnessTensor()` for supported stiffness requests.
+The baseline mechanics adapter solves individual loads. Check the local
+`MechanicsCell::solveStiffnessTensor(max_iter, eta_tol)` sweep separately
+and preserve the requested active load for subsequent field export.
 Check component order, shear convention, flux sign and dimensional reduction.
 Do not label unit-load secants as consistent tangents.
 
@@ -143,7 +152,9 @@ iterations and convergence. A failed sweep must not expose stale results.
 
 Only after scalar parity, place `ThermalRveBatch` behind the pool. It groups
 points deterministically and tracks failures and retries; it does **not**
-fuse FFTs. Keep independent histories. Since `advance(t, dt)` takes one
+fuse FFTs. Borrowed points take the singleton fallback; test full groups
+with owning fields. Keep writable storage disjoint even after rebinding.
+Keep independent histories. Since `advance(t, dt)` takes one
 interval, group only compatible clocks or retain scalar execution when
 feedback gives points different intervals. Preserve homogeneous initialization
 as well as partition-independent heterogeneous seeds.
