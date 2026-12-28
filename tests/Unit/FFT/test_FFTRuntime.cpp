@@ -47,6 +47,7 @@
 #include "FFT/FFTRuntime.hpp"
 #include "Sloth/sloth.hpp"
 #include "Sloth/tests.hpp"
+#include "alouette/core/Field.h"
 #include "alouette/fft/FftBackend.h"
 #include "alouette/fft/HeffteBackend.h"
 #include "mfem.hpp"
@@ -82,6 +83,280 @@ class AsymmetricSpectralEnergy final : public FunctionCoefficient {
   bool fail_value_;
   bool stateless_;
 };
+
+/// Minimal isotropic variational energy for spectral gradient parity tests:
+/// f(phi, grad phi) = 0.5 * kappa * |grad phi|^2 (pure gradient energy, no bulk term).
+/// The Lyapunov diagnostic then isolates the adapter's spectral gradient: for a single
+/// Fourier mode phi = A*sin(2*pi*m*x/Lx) the exact discrete energy is
+/// kappa * A^2 * pi^2 * m^2 * Ly / Lx on a unit domain.
+class GradientParityEnergy final : public FunctionCoefficient {
+ public:
+  explicit GradientParityEnergy(double kappa) : kappa_(kappa) {}
+  // The scalar interface describes only the (zero) bulk contribution.
+  using Inputs = const std::span<const double>&;
+  std::function<double(Inputs, Inputs, Inputs, unsigned int)> F() override {
+    return [](Inputs, Inputs, Inputs, unsigned int) { return 0.; };
+  }
+  std::function<std::vector<double>(Inputs, Inputs, Inputs, unsigned int)> GradientF() override {
+    return [](Inputs, Inputs, Inputs, unsigned int) { return std::vector<double>{0.}; };
+  }
+  std::function<std::vector<double>(Inputs, Inputs, Inputs, unsigned int)> HessianF() override {
+    return GradientF();
+  }
+
+  bool is_variational() const override { return true; }
+  int variational_dimension() const override { return 2; }
+  int variational_nb_variables() const override { return 1; }
+  bool is_isotropic() const override { return true; }
+  bool has_constant_isotropic_kappa() const override { return true; }
+
+  bool eval_variational_batch(const int npts, const mfem::Vector& values,
+                              const mfem::Vector& /*explicit_values*/,
+                              const mfem::Vector& /*auxiliary_values*/,
+                              const mfem::Vector& gradients,
+                              const mfem::Vector& /*explicit_gradients*/,
+                              const mfem::Vector& /*auxiliary_gradients*/,
+                              const mfem::Vector& /*coordinates*/,
+                              const VariationalBatch& outputs) const override {
+    constexpr int dim = 2;
+    const double* h_vals = values.HostRead();
+    const double* h_grads = gradients.HostRead();
+
+    if (outputs.F != nullptr) {
+      double* h_F = outputs.F->HostWrite();
+      for (int q = 0; q < npts; ++q) {
+        const double gx = h_grads[q * dim];
+        const double gy = h_grads[q * dim + 1];
+        h_F[q] = 0.5 * kappa_ * (gx * gx + gy * gy);
+      }
+    }
+    if (outputs.df_dvar != nullptr) {
+      double* h_df = outputs.df_dvar->HostWrite();
+      std::fill_n(h_df, npts, 0.0);
+    }
+    if (outputs.df_dgrad != nullptr) {
+      double* h_dfg = outputs.df_dgrad->HostWrite();
+      for (int q = 0; q < npts; ++q) {
+        h_dfg[q * dim] = kappa_ * h_grads[q * dim];
+        h_dfg[q * dim + 1] = kappa_ * h_grads[q * dim + 1];
+      }
+    }
+    if (outputs.d2f_dvar2 != nullptr) {
+      double* h_d2f = outputs.d2f_dvar2->HostWrite();
+      std::fill_n(h_d2f, npts, 0.0);
+    }
+    if (outputs.d2f_dgrad2_isotropic != nullptr) {
+      double* h_k = outputs.d2f_dgrad2_isotropic->HostWrite();
+      std::fill_n(h_k, npts, kappa_);
+    }
+    return true;
+  }
+
+ private:
+  double kappa_;
+};
+
+constexpr double kGpDensityOffset = 0.1;
+
+// One-phase, one-species grand potential with an analytic quadratic density law:
+//   Omega(eta, mu) = 0.25*(eta^2-1)^2 - 0.5*mu^2 - 0.1*mu - alpha*mu^3/3
+//   rho = -dOmega/dmu = mu + 0.1 + alpha*mu^2.
+// Nonlinear recovery generates harmonics above the solver's input band, which makes
+// the filter applied specifically to grad(mu) observable in the flux update.
+class QuadraticGpOmega final : public FunctionCoefficient {
+ public:
+  explicit QuadraticGpOmega(double alpha) : alpha_(alpha) {}
+  int batch_nb_variables() const override { return 2; }
+
+ protected:
+  using Inputs = const std::span<const double>&;
+  std::function<double(Inputs, Inputs, Inputs, unsigned int)> F() override {
+    return [this](Inputs w, Inputs, Inputs, unsigned int) {
+      const double eta = w[0], mu = w[1];
+      return 0.25 * (eta * eta - 1.0) * (eta * eta - 1.0) - 0.5 * mu * mu -
+             kGpDensityOffset * mu - alpha_ * mu * mu * mu / 3.0;
+    };
+  }
+  std::function<std::vector<double>(Inputs, Inputs, Inputs, unsigned int)> GradientF() override {
+    return [this](Inputs w, Inputs, Inputs, unsigned int) {
+      const double eta = w[0], mu = w[1];
+      return std::vector<double>{eta * (eta * eta - 1.0),
+                                 -mu - kGpDensityOffset - alpha_ * mu * mu};
+    };
+  }
+  std::function<std::vector<double>(Inputs, Inputs, Inputs, unsigned int)> HessianF() override {
+    return [this](Inputs w, Inputs, Inputs, unsigned int) {
+      const double eta = w[0], mu = w[1];
+      return std::vector<double>{3.0 * eta * eta - 1.0, 0.0, 0.0,
+                                 -1.0 - 2.0 * alpha_ * mu};
+    };
+  }
+
+ private:
+  double alpha_;
+};
+
+class QuadraticGpRho final : public FunctionCoefficient {
+ public:
+  explicit QuadraticGpRho(double alpha) : alpha_(alpha) {}
+  int batch_nb_variables() const override { return 2; }
+
+ protected:
+  using Inputs = const std::span<const double>&;
+  std::function<double(Inputs, Inputs, Inputs, unsigned int)> F() override {
+    return [this](Inputs w, Inputs, Inputs, unsigned int) {
+      const double mu = w[1];
+      return mu + kGpDensityOffset + alpha_ * mu * mu;
+    };
+  }
+  std::function<std::vector<double>(Inputs, Inputs, Inputs, unsigned int)> GradientF() override {
+    return [this](Inputs w, Inputs, Inputs, unsigned int) {
+      return std::vector<double>{0.0, 1.0 + 2.0 * alpha_ * w[1]};
+    };
+  }
+  std::function<std::vector<double>(Inputs, Inputs, Inputs, unsigned int)> HessianF() override {
+    return [this](Inputs, Inputs, Inputs, unsigned int) {
+      return std::vector<double>{0.0, 0.0, 0.0, 2.0 * alpha_};
+    };
+  }
+
+ private:
+  double alpha_;
+};
+
+using SpectralCoefficients = std::vector<std::complex<double>>;
+
+int signedMode(int index, int n) {
+  return index < (n + 1) / 2 ? index : index - n;
+}
+
+bool twoThirdsReject(int index, int n) {
+  return std::abs(signedMode(index, n)) > n / 3;
+}
+
+// The test fields are invariant in y. Summing local contributions over every owned
+// (x,y) point therefore gives Ny times the one-row DFT; all ranks obtain the same
+// global coefficients without gathering slabs or assuming a particular decomposition.
+SpectralCoefficients transformX(std::span<const double> slab,
+                                const Sloth::FFT::StructuredGridSpec& spec) {
+  const int n = spec.nx;
+  const double two_pi = 2.0 * std::numbers::pi;
+  std::vector<double> packed(static_cast<std::size_t>(2 * n), 0.0);
+  for (int k = 0; k < n; ++k) {
+    for (int j = 0; j < spec.local_ny(); ++j) {
+      for (int i = 0; i < spec.local_nx(); ++i) {
+        const int gx = spec.local_low[0] + i;
+        const double angle = two_pi * static_cast<double>(k * gx) / static_cast<double>(n);
+        const double value = slab[spec.local_index(i, j, 0)];
+        packed[static_cast<std::size_t>(2 * k)] += value * std::cos(angle);
+        packed[static_cast<std::size_t>(2 * k + 1)] -= value * std::sin(angle);
+      }
+    }
+  }
+  MPI_Allreduce(MPI_IN_PLACE, packed.data(), 2 * n, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+  SpectralCoefficients result(static_cast<std::size_t>(n));
+  for (int k = 0; k < n; ++k) {
+    result[static_cast<std::size_t>(k)] =
+        std::complex<double>(packed[static_cast<std::size_t>(2 * k)] / spec.ny,
+                             packed[static_cast<std::size_t>(2 * k + 1)] / spec.ny);
+  }
+  return result;
+}
+
+SpectralCoefficients filterX(const SpectralCoefficients& input, int n, bool enabled) {
+  auto result = input;
+  if (enabled) {
+    for (int k = 0; k < n; ++k) {
+      if (twoThirdsReject(k, n)) result[static_cast<std::size_t>(k)] = {0.0, 0.0};
+    }
+  }
+  return result;
+}
+
+SpectralCoefficients derivativeX(const SpectralCoefficients& input, int n, double length,
+                                 bool filter, bool zero_nyquist) {
+  SpectralCoefficients result(static_cast<std::size_t>(n), {0.0, 0.0});
+  const double two_pi = 2.0 * std::numbers::pi;
+  for (int k = 0; k < n; ++k) {
+    if (filter && twoThirdsReject(k, n)) continue;
+    if (zero_nyquist && n % 2 == 0 && k == n / 2) continue;
+    const double wave = two_pi * static_cast<double>(signedMode(k, n)) / length;
+    result[static_cast<std::size_t>(k)] =
+        std::complex<double>(0.0, wave) * input[static_cast<std::size_t>(k)];
+  }
+  return result;
+}
+
+std::vector<double> inverseX(const SpectralCoefficients& input,
+                             const Sloth::FFT::StructuredGridSpec& spec) {
+  const int n = spec.nx;
+  const double two_pi = 2.0 * std::numbers::pi;
+  std::vector<double> result(static_cast<std::size_t>(spec.local_size()), 0.0);
+  for (int j = 0; j < spec.local_ny(); ++j) {
+    for (int i = 0; i < spec.local_nx(); ++i) {
+      const int gx = spec.local_low[0] + i;
+      std::complex<double> value{0.0, 0.0};
+      for (int k = 0; k < n; ++k) {
+        const double angle = two_pi * static_cast<double>(k * gx) / static_cast<double>(n);
+        value += input[static_cast<std::size_t>(k)] *
+                 std::exp(std::complex<double>(0.0, angle));
+      }
+      result[spec.local_index(i, j, 0)] = value.real() / static_cast<double>(n);
+    }
+  }
+  return result;
+}
+
+// Independent one-step reference for the linear-reference/constant-mobility GP split.
+// It models the solver's state filter, analytic quadratic mu recovery, the adapter's
+// filtered grad(mu), flux divergence filter, and semi-implicit update using direct DFTs.
+std::vector<double> referenceGpStep(std::span<const double> initial,
+                                    const Sloth::FFT::StructuredGridSpec& spec,
+                                    double alpha, double mobility,
+                                    double reference_diffusivity, double dt, bool dealias) {
+  const int n = spec.nx;
+  const auto rho_hat = transformX(initial, spec);
+  const auto working_hat = filterX(rho_hat, n, dealias);
+  const auto working = inverseX(working_hat, spec);
+  std::vector<double> mu_local(working.size(), 0.0);
+  for (std::size_t q = 0; q < working.size(); ++q) {
+    const double shifted = working[q] - kGpDensityOffset;
+    const double discriminant = 1.0 + 4.0 * alpha * shifted;
+    if (discriminant <= 0.0) {
+      throw std::runtime_error("GP parity reference left the positive-susceptibility branch");
+    }
+    mu_local[q] = (std::sqrt(discriminant) - 1.0) / (2.0 * alpha);
+  }
+
+  const auto mu_hat = transformX(std::span<const double>(mu_local), spec);
+  // Both gradients enter the flux as real fields. A purely imaginary
+  // Nyquist derivative vanishes on that projection, before divergence.
+  const auto grad_mu_hat = derivativeX(mu_hat, n, spec.lx, dealias, true);
+  const auto grad_rho_hat = derivativeX(working_hat, n, spec.lx, false, true);
+  SpectralCoefficients flux_hat(static_cast<std::size_t>(n));
+  for (int k = 0; k < n; ++k) {
+    const auto index = static_cast<std::size_t>(k);
+    flux_hat[index] = mobility * grad_mu_hat[index] - reference_diffusivity * grad_rho_hat[index];
+  }
+  const auto divergence_hat = derivativeX(flux_hat, n, spec.lx, dealias, false);
+
+  SpectralCoefficients updated_hat(static_cast<std::size_t>(n));
+  const double two_pi = 2.0 * std::numbers::pi;
+  for (int k = 0; k < n; ++k) {
+    const auto index = static_cast<std::size_t>(k);
+    const double wave = two_pi * static_cast<double>(signedMode(k, n)) / spec.lx;
+    updated_hat[index] =
+        (rho_hat[index] + dt * divergence_hat[index]) /
+        (1.0 + dt * reference_diffusivity * wave * wave);
+  }
+  return inverseX(updated_hat, spec);
+}
+
+double globalMaxError(double local) {
+  double global = 0.0;
+  MPI_Allreduce(&local, &global, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+  return global;
+}
 }  // namespace
 
 TEST_CASE("FFTRuntime: spectral coefficients bind owning fields and user order", "[FFT][Runtime]") {
@@ -535,4 +810,211 @@ TEST_CASE("FFTRuntime: DynamicCoupling runs FFTMechanicsProblem and SpectralProb
 
   REQUIRE(pb_m.last_result().converged);
   REQUIRE(pb_m.last_result().mean_stress[0] == Catch::Approx(0.04).margin(1.0e-10));
+}
+
+TEST_CASE("FFTRuntime: variational diagnostics keep cutoff and Nyquist gradient parity",
+          "[FFT][Runtime][GradientParity]") {
+  using namespace Sloth::FFT;
+  constexpr double kappa = 0.7;
+  constexpr double amplitude = 0.3;
+  constexpr double two_pi = 2.0 * std::numbers::pi;
+
+  for (const int n : {15, 16}) {
+    std::vector<int> modes{1, n / 3, n / 3 + 1};
+    if (n % 2 == 0) modes.push_back(n / 2);
+    for (const bool r2c : {false, true}) {
+      for (const int mode : modes) {
+        CAPTURE(n, r2c, mode);
+        AlouetteSpectralConfig c;
+        c.dim = 2;
+        c.nx = n;
+        c.ny = n;
+        c.lx = 1.0;
+        c.ly = 1.0;
+        c.r2c = r2c;
+        c.dealias = true;
+        c.initial_dt = 1.0e-3;
+        c.field_kinds = {SpectralPdeKind::AllenCahn};
+        c.field_coefficients = {Coefficients(
+            Coefficient(Glossary::FreeEnergy, Scheme::Explicit, GradientParityEnergy(kappa)),
+            Coefficient(Glossary::Mobility, 1.0))};
+        c.stabilization = {0.5};
+
+        auto engine = make_alouette_spectral_engine(MPI_COMM_WORLD, c);
+        const auto& spec = engine->grid_spec();
+        auto slab = engine->mutable_field_slab(0);
+        for (int j = 0; j < spec.local_ny(); ++j) {
+          for (int i = 0; i < spec.local_nx(); ++i) {
+            const double x = (static_cast<double>(spec.local_low[0] + i) + 0.5) /
+                             static_cast<double>(n);
+            slab[spec.local_index(i, j, 0)] = amplitude * std::sin(two_pi * mode * x);
+          }
+        }
+        engine->finalize_initial_state();
+
+        // Diagnostics deliberately bypass the configured flux filter. Modes above the
+        // cutoff therefore retain their exact discrete energy; an even-grid Nyquist
+        // mode has a zero first-derivative symbol and contributes no gradient energy.
+        const bool nyquist = n % 2 == 0 && mode == n / 2;
+        const double expected =
+            nyquist ? 0.0
+                    : kappa * amplitude * amplitude * std::numbers::pi * std::numbers::pi *
+                          mode * mode;
+        const auto d0 = engine->diagnostics();
+        REQUIRE(d0.finite);
+        REQUIRE(d0.lyapunov == Catch::Approx(expected).margin(2.0e-11));
+
+        const auto d1 = engine->diagnostics();
+        REQUIRE(d1.lyapunov == Catch::Approx(d0.lyapunov).margin(1.0e-15));
+      }
+    }
+  }
+}
+
+TEST_CASE("FFTRuntime: adapter spectral gradient parity for y-mode and mixed mode",
+          "[FFT][Runtime][GradientParity]") {
+  using namespace Sloth::FFT;
+  constexpr double kappa = 1.3;
+  constexpr double amplitude = 0.2;
+  constexpr double two_pi = 2.0 * std::numbers::pi;
+  constexpr int n = 16;
+
+  for (const bool r2c : {false, true}) {
+    CAPTURE(r2c);
+    for (const int axis : {0, 1}) {
+      CAPTURE(axis);
+      AlouetteSpectralConfig c;
+      c.dim = 2;
+      c.nx = n;
+      c.ny = n;
+      c.lx = 1.0;
+      c.ly = 1.0;
+      c.r2c = r2c;
+      c.dealias = false;
+      c.initial_dt = 1.0e-3;
+      c.field_kinds = {SpectralPdeKind::AllenCahn};
+      c.field_coefficients = {Coefficients(
+          Coefficient(Glossary::FreeEnergy, Scheme::Explicit, GradientParityEnergy(kappa)),
+          Coefficient(Glossary::Mobility, 1.0))};
+      c.stabilization = {0.5};
+
+      auto engine = make_alouette_spectral_engine(MPI_COMM_WORLD, c);
+      const auto& spec = engine->grid_spec();
+      auto slab = engine->mutable_field_slab(0);
+      for (int j = 0; j < spec.local_ny(); ++j) {
+        const double y = (static_cast<double>(spec.local_low[1] + j) + 0.5) /
+                         static_cast<double>(n);
+        for (int i = 0; i < spec.local_nx(); ++i) {
+          const double x = (static_cast<double>(spec.local_low[0] + i) + 0.5) /
+                           static_cast<double>(n);
+          slab[spec.local_index(i, j, 0)] =
+              (axis == 0) ? amplitude * std::sin(two_pi * x)
+                          : amplitude * std::cos(two_pi * y);
+        }
+      }
+      engine->finalize_initial_state();
+
+      // Same analytical energy for a unit-amplitude mode along either axis on [0,1]^2.
+      const double expected = kappa * amplitude * amplitude * std::numbers::pi *
+                              std::numbers::pi;
+      const auto d0 = engine->diagnostics();
+      REQUIRE(d0.finite);
+      REQUIRE(d0.lyapunov == Catch::Approx(expected).margin(1.0e-12));
+    }
+  }
+}
+
+TEST_CASE("FFTRuntime: grand-potential flux matches filtered direct-DFT reference",
+          "[FFT][Runtime][GradientParity][FluxParity]") {
+  using namespace Sloth::FFT;
+  constexpr double alpha = 0.2;
+  constexpr double mobility = 1.1;
+  constexpr double reference_diffusivity = 0.25;
+  constexpr double dt = 1.0e-4;
+  constexpr double two_pi = 2.0 * std::numbers::pi;
+
+  for (const int n : {12, 15}) {
+    for (const bool r2c : {false, true}) {
+      for (const bool dealias : {false, true}) {
+        CAPTURE(n, r2c, dealias);
+        AlouetteSpectralConfig c;
+        c.dim = 2;
+        c.nx = n;
+        c.ny = n;
+        c.lx = 1.0;
+        c.ly = 1.0;
+        c.r2c = r2c;
+        c.dealias = dealias;
+        c.initial_dt = dt;
+        c.field_kinds = {SpectralPdeKind::AllenCahn, SpectralPdeKind::GrandPotentialSpecies};
+        c.field_is_chemical_potential = {false, false};
+        c.reference_diffusivity = {0.0, reference_diffusivity};
+        c.field_coefficients = {
+            Coefficients(
+                Coefficient(Glossary::FreeEnergy, Scheme::Implicit, QuadraticGpOmega(alpha)),
+                Coefficient(Glossary::Mobility, 0.0)),
+            Coefficients(
+                Coefficient(Glossary::Density, Scheme::Implicit, QuadraticGpRho(alpha)),
+                Coefficient(Glossary::Mobility, mobility))};
+        c.stabilization = {0.0, 0.0};
+
+        auto engine = make_alouette_spectral_engine(MPI_COMM_WORLD, c);
+        const auto& spec = engine->grid_spec();
+        std::vector<double> initial(static_cast<std::size_t>(spec.local_size()), 0.0);
+        const int cutoff = n / 3;
+        for (int j = 0; j < spec.local_ny(); ++j) {
+          for (int i = 0; i < spec.local_nx(); ++i) {
+            const int gx = spec.local_low[0] + i;
+            double rho = 0.3;
+            rho += 0.08 * std::cos(two_pi * static_cast<double>(cutoff * gx) / n);
+            rho += 0.04 * std::cos(two_pi * static_cast<double>((cutoff + 1) * gx) / n);
+            if (n % 2 == 0) {
+              rho += 0.03 * std::cos(two_pi * static_cast<double>((n / 2) * gx) / n);
+            }
+            initial[spec.local_index(i, j, 0)] = rho;
+          }
+        }
+        std::ranges::fill(engine->mutable_field_slab(0), 0.0);
+        auto slab = engine->mutable_field_slab(1);
+        std::copy(initial.begin(), initial.end(), slab.begin());
+        engine->finalize_initial_state();
+
+        auto check_slab = [&](std::span<const double> actual,
+                              const std::vector<double>& expected) {
+          REQUIRE(actual.size() == expected.size());
+          double local_error = 0.0;
+          for (std::size_t q = 0; q < expected.size(); ++q) {
+            const double delta = std::abs(actual[q] - expected[q]);
+            // Report non-finite differences on every rank before asserting.
+            local_error = std::isfinite(delta) ? std::max(local_error, delta)
+                                               : std::numeric_limits<double>::infinity();
+          }
+          const double error = globalMaxError(local_error);
+          CAPTURE(error);
+          REQUIRE(error <= 5.0e-9);
+        };
+
+        auto expected = referenceGpStep(std::span<const double>(initial), spec, alpha,
+                                        mobility, reference_diffusivity, dt, dealias);
+        engine->step(dt, 1);
+        check_slab(engine->field_slab(1), expected);
+
+        // Warm-up is complete: another evaluation must reuse all solver and adapter
+        // Field backing stores rather than constructing another spectral workspace.
+        const auto before_second_span = engine->field_slab(1);
+        const std::vector<double> before_second(before_second_span.begin(),
+                                                before_second_span.end());
+        expected = referenceGpStep(std::span<const double>(before_second), spec, alpha,
+                                   mobility, reference_diffusivity, dt, dealias);
+        const auto allocations_before = alouette::Field<double>::totalAllocations();
+        engine->step(dt, 1);
+        const auto allocations_after = alouette::Field<double>::totalAllocations();
+        CAPTURE(allocations_before, allocations_after);
+        const double allocation_change =
+            globalMaxError(allocations_after == allocations_before ? 0.0 : 1.0);
+        REQUIRE(allocation_change == 0.0);
+        check_slab(engine->field_slab(1), expected);
+      }
+    }
+  }
 }

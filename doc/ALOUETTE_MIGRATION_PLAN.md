@@ -1,5 +1,62 @@
 # Alouette Host adapter migration plan
 
+## Host verification record (2026-12-28)
+
+SLOTH `203f470` with the local FFT, multiscale and test edits, Alouette
+`8893c2c` (no tracked edits). Release, C++20, Host, Open MPI 4.1.8,
+`SLOTH_USE_ALOUETTE=ON`, `OMP_NUM_THREADS=1`, `OMP_PROC_BIND=false`.
+The phase 0 commands below passed 10/10 after implementing the zero bulk
+energy and derivatives of `GradientParityEnergy`. Both test listings
+matched. The installed consumer suite passed 18/18 (`ctest --test-dir
+"$client" -V`, where `client` is the installed-consumer build directory).
+
+### Adapter qualification boundaries
+
+After review, `ctest --test-dir "$build" --timeout 60 --output-on-failure
+--no-tests=error -R 'FFT|ThermalRvePool'` passed 28/28 (np1/np2 units,
+np1/np4 examples). The stiffness fixture uses 8×8 so its R2C half spectrum
+can support four ranks. The installed `sloth_field` consumer reported
+zero staged copies and bytes on one, two and four ranks.
+
+- `Unit_FFTRuntime` includes `FFT/test_TypedTensors.cpp`. Its column
+  comparisons use independent loads (comparison tolerance `2e-9`, solver
+  tolerance `1e-12`); mechanics reports secants, not consistent tangents.
+- The grand-potential reference uses a direct DFT (`5e-9` maximum error).
+  Both first derivatives pass through real fields before divergence, so
+  neither retains an imaginary Nyquist component. The implicit Laplacian
+  still includes Nyquist. The repeated-step check counts Alouette field
+  allocations, not FFT plan creations.
+- `Unit_FFTReviewChecks` exercises frozen aliases, rebinding and ABM retry.
+  Aliasing is not a measurement of total copy traffic.
+- `Unit_ThermalRvePool` exercises owning transactional points. Borrowed
+  publication/retry and temperature-only plan counts are checked by the
+  installed `sloth_rve` consumer, not through the SLOTH pool.
+
+### Batching decision
+
+Keep the SLOTH pool scalar. The installed `ThermalRveBatch` consumer
+produced zero maximum field and tensor differences (limit `1e-12`), but
+grouping was faster in only 4/11 full 2D and 5/11 full 3D runs. Reproduce
+with `for i in {1..11}; do "$client/sloth_batch" || break; done` on one
+rank. Medians in microseconds, scalar/grouped; the last two columns were
+identical for both paths.
+
+| Case | Setup | Advance + homogenize per RVE | Plans | Staged bytes |
+|---|---:|---:|---:|---:|
+| Empty | 0/0 | 0/0 | 0 | 0 |
+| Singleton | 372/264 | 450/421 | 3 | 6656 |
+| Partial (4 points) | 1129/871 | 784/776 | 12 | 23296 |
+| Full (4 points) | 892/877 | 789/807 | 12 | 26624 |
+| Full 3D (2 points) | 501/491 | 1178/1163 | 6 | 6656 |
+
+These are the consumer's `step_s_per_rve` totals across two trials,
+not long-run steady-state or FE timings. Peak RSS reached 20548 KiB for
+the combined process, not separate peaks for each implementation. The
+consumer also checks isolated failure/retry and borrowed singleton fallback.
+No production pool batching switch was introduced.
+
+## Original roadmap
+
 **Status: in progress.** Rebaseline SLOTH `3eaff69` plus local spectral,
 thermal, mechanics and RVE pool changes against an installed Alouette with the transaction
 fixes after `1d56f6b`. The original ten downstream passes were for `623d78c`

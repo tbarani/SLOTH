@@ -29,6 +29,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -220,45 +221,97 @@ class AlouetteMechanicsEngine final : public MechanicsCellEngine {
   }
 
   MechanicsSolveResult solve(const MechanicsSolveOptions& opts) override {
-    if (opts.macro_load.has_value()) {
-      alouette::homogenization::mechanics::MacroLoad alouette_load;
-      for (int c = 0; c < kStrainComponents; ++c) {
-        const auto idx = static_cast<std::size_t>(c);
-        alouette_load.bc[idx] =
-            (opts.macro_load->bc[idx] == MacroComponentBC::Stress)
-                ? alouette::homogenization::mechanics::ComponentBC::Stress
-                : alouette::homogenization::mechanics::ComponentBC::Strain;
-        alouette_load.target[idx] = opts.macro_load->target[idx];
+    const bool fixed_point = opts.solver_type == "fixed_point" || opts.solver_type.empty();
+    if (opts.sweep_unit_loads) {
+      if (!fixed_point) {
+        throw std::invalid_argument(
+            "AlouetteMechanicsBackend: sweep_unit_loads requires solver_type='fixed_point'.");
       }
-      cell_->setMacroLoad(alouette_load);
-    } else {
-      const bool reset = !(opts.warm_start && has_solved_);
-      cell_->setMacroStrain(opts.macro_strain, reset);
+      // A unit-load sweep reuses the cell and must not advance internal variables.
+      // Custom laws (including MGIS) are default-deny unless they explicitly opt in.
+      if (!local_law_->supports_unit_load_sweep()) {
+        throw std::invalid_argument(
+            "AlouetteMechanicsBackend: sweep_unit_loads requires a stateless local law "
+            "that overrides supports_unit_load_sweep().");
+      }
     }
 
     MechanicsSolveResult res;
-    if (opts.solver_type == "newton") {
-      alouette::homogenization::mechanics::NewtonOptions nopts;
-      nopts.krylov_rtol = opts.newton.krylov_rtol;
-      nopts.krylov_max_iter = opts.newton.krylov_max_iter;
-      nopts.krylov_restart = opts.newton.krylov_restart;
-      nopts.use_line_search = opts.newton.use_line_search;
-      nopts.armijo_c1 = opts.newton.armijo_c1;
-      nopts.max_backtracks = opts.newton.max_backtracks;
-      res.converged = cell_->solveNewton(opts.max_iter, opts.eta_tol, nopts);
-    } else if (opts.solver_type == "fixed_point" || opts.solver_type.empty()) {
-      res.converged = cell_->solve(opts.max_iter, opts.eta_tol);
-    } else {
-      throw std::invalid_argument("AlouetteMechanicsBackend: unknown solver_type '" +
-                                  opts.solver_type + "' (expected 'fixed_point' or 'newton').");
+    res.converged = true;
+    const auto set_requested_load = [&] {
+      if (opts.macro_load.has_value()) {
+        alouette::homogenization::mechanics::MacroLoad alouette_load;
+        for (int c = 0; c < kStrainComponents; ++c) {
+          const auto idx = static_cast<std::size_t>(c);
+          alouette_load.bc[idx] =
+              (opts.macro_load->bc[idx] == MacroComponentBC::Stress)
+                  ? alouette::homogenization::mechanics::ComponentBC::Stress
+                  : alouette::homogenization::mechanics::ComponentBC::Strain;
+          alouette_load.target[idx] = opts.macro_load->target[idx];
+        }
+        cell_->setMacroLoad(alouette_load);
+      } else {
+        // Never warm-start the exported load from an unrelated unit-load sweep iterate.
+        const bool reset = opts.sweep_unit_loads || !(opts.warm_start && has_solved_);
+        cell_->setMacroStrain(opts.macro_strain, reset);
+      }
+    };
+    const auto solve_load = [&] {
+      bool ok = false;
+      if (opts.solver_type == "newton") {
+        alouette::homogenization::mechanics::NewtonOptions nopts;
+        nopts.krylov_rtol = opts.newton.krylov_rtol;
+        nopts.krylov_max_iter = opts.newton.krylov_max_iter;
+        nopts.krylov_restart = opts.newton.krylov_restart;
+        nopts.use_line_search = opts.newton.use_line_search;
+        nopts.armijo_c1 = opts.newton.armijo_c1;
+        nopts.max_backtracks = opts.newton.max_backtracks;
+        ok = cell_->solveNewton(opts.max_iter, opts.eta_tol, nopts);
+      } else if (fixed_point) {
+        ok = cell_->solve(opts.max_iter, opts.eta_tol);
+      } else {
+        throw std::invalid_argument("AlouetteMechanicsBackend: unknown solver_type '" +
+                                    opts.solver_type + "' (expected 'fixed_point' or 'newton').");
+      }
+      res.converged = res.converged && ok;
+      res.iterations += cell_->iterations();
+      res.residual = std::max(res.residual, cell_->residual());
+    };
+
+    bool requested_load_active = false;
+    if (opts.sweep_unit_loads) {
+      const auto tensor = cell_->solveStiffnessTensor(opts.max_iter, opts.eta_tol);
+      res.iterations = tensor.iterations;
+      res.residual = tensor.residual;
+      res.converged = tensor.converged && tensor.values.has_value();
+      if (res.converged) {
+        res.stiffness = *tensor.values;
+        // The typed sweep leaves the final yz unit load active in both 2D and 3D.
+        if (!opts.macro_load.has_value()) {
+          std::array<double, kStrainComponents> last_load{};
+          last_load[5] = 1.0;
+          requested_load_active = opts.macro_strain == last_load;
+        }
+      }
     }
-    res.iterations = cell_->iterations();
-    res.residual = cell_->residual();
+    if (!requested_load_active) {
+      set_requested_load();
+      solve_load();
+    }
+
+    // Diagnostics aggregate the sweep and the requested-load solve; means and slabs
+    // always describe the requested load, never an unrelated sweep column.
+    res.has_stiffness = opts.sweep_unit_loads && res.converged;
+    if (!res.has_stiffness) {
+      res.stiffness.fill(std::numeric_limits<double>::quiet_NaN());
+    }
     for (int a = 0; a < kStrainComponents; ++a) {
       res.mean_stress[static_cast<std::size_t>(a)] = cell_->meanStress(a);
       res.mean_strain[static_cast<std::size_t>(a)] = cell_->meanStrain(a);
     }
-    if (res.converged) {
+    if (opts.sweep_unit_loads) {
+      has_solved_ = res.converged;
+    } else if (res.converged) {
       has_solved_ = true;
     }
     return res;

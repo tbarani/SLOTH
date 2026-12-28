@@ -473,3 +473,394 @@ TEST_CASE("ThermalRvePool: partition-invariant heterogeneous seeds, separation, 
     pool->advance_and_homogenize(0.1, 1, init_T, MPI_COMM_WORLD);
   }
 }
+
+#if __has_include("alouette/equations/Runtime.h") && __has_include("alouette/problems/ThermalRve.h")
+namespace {
+// Assembled equation system shared by the transactional (migration plan phase 3) tests:
+// one evolved phase field phi with a frozen temperature input T driving a linear reaction.
+constexpr const char* kTransactionalEquationJson = R"json({
+    "version":1,"name":"thermal_phase",
+    "fields":[{"name":"phi","layout":"conserved"},{"name":"T","role":"input"}],
+    "equations":[{"target":"phi","rhs":[
+      {"kind":"self_diffusion","coefficient":1},
+      {"kind":"reaction","expr":"0.001*T"}]}]
+  })json";
+
+Sloth::Multiscale::ThermalRveConfig transactional_base_config() {
+  Sloth::Multiscale::ThermalRveConfig cfg;
+  cfg.rve_dim = 2;
+  cfg.rve_nx = 8;
+  cfg.rve_ny = 8;
+  cfg.transactional_trials = true;
+  cfg.micro_equation_system_json = kTransactionalEquationJson;
+  return cfg;
+}
+}  // namespace
+
+TEST_CASE("ThermalRvePool: transactional typed results match homogeneous and laminate anchors",
+          "[FFT][Multiscale]") {
+  auto cfg = transactional_base_config();
+  cfg.rve_nx = 16;
+  cfg.rve_ny = 16;
+  cfg.rve_lx = 16.0;
+  cfg.rve_ly = 16.0;
+  cfg.freeze_microstructure = true;
+  cfg.phi_phase0 = -1.0;
+  cfg.phi_phase1 = 1.0;
+  cfg.scalar_map = "Threshold";
+  cfg.lambda0_coef = Coefficient(CustomQuantity("lambda0", "W.m-1.K-1"), 1.0);
+  cfg.lambda1_coef = Coefficient(CustomQuantity("lambda1", "W.m-1.K-1"), 9.0);
+
+  // Homogeneous phase-1 anchor
+  {
+    auto hcfg = cfg;
+    hcfg.init_preset = "homogeneous";
+    hcfg.init_phi_mean = 1.0;
+    auto pool = Sloth::Multiscale::make_alouette_thermal_rve_pool(hcfg);
+    pool->initialize(2, {0, 1}, {300.0, 300.0}, MPI_COMM_WORLD);
+    const auto& r = pool->point_result(0);
+    REQUIRE(r.lambda_star_sym[0] == Catch::Approx(9.0).margin(1.0e-11));
+    REQUIRE(r.lambda_star_sym[1] == Catch::Approx(9.0).margin(1.0e-11));
+    REQUIRE(r.lambda_star_sym[3] == Catch::Approx(0.0).margin(1.0e-12));
+    REQUIRE(r.plan_creations > 0);
+  }
+
+  // Laminate_x anchor: Reuss (1.8) along x, Voigt (5.0) along y
+  {
+    auto lcfg = cfg;
+    lcfg.init_preset = "laminate_x";
+    auto pool = Sloth::Multiscale::make_alouette_thermal_rve_pool(lcfg);
+    pool->initialize(1, {0}, {300.0}, MPI_COMM_WORLD);
+    const auto& r = pool->point_result(0);
+    REQUIRE(r.lambda_star_sym[0] == Catch::Approx(1.8).margin(1.0e-8));
+    REQUIRE(r.lambda_star_sym[1] == Catch::Approx(5.0).margin(1.0e-8));
+    REQUIRE(r.lambda_star_sym[3] == Catch::Approx(0.0).margin(1.0e-10));
+  }
+
+  // Laminate_y anchor: Voigt (5.0) along x, Reuss (1.8) along y
+  {
+    auto lcfg = cfg;
+    lcfg.init_preset = "laminate_y";
+    auto pool = Sloth::Multiscale::make_alouette_thermal_rve_pool(lcfg);
+    pool->initialize(1, {0}, {300.0}, MPI_COMM_WORLD);
+    const auto& r = pool->point_result(0);
+    REQUIRE(r.lambda_star_sym[0] == Catch::Approx(5.0).margin(1.0e-8));
+    REQUIRE(r.lambda_star_sym[1] == Catch::Approx(1.8).margin(1.0e-8));
+    REQUIRE(r.lambda_star_sym[3] == Catch::Approx(0.0).margin(1.0e-10));
+  }
+}
+
+TEST_CASE("ThermalRvePool: transactional rejection after homogenization retries like a clean run",
+          "[FFT][Multiscale]") {
+  auto cfg = transactional_base_config();
+  cfg.init_preset = "homogeneous";
+  cfg.init_phi_mean = 0.0;
+  cfg.rve_dt_max = 0.03;  // forces several substeps for dt = 0.1
+  cfg.micro_substeps = 2;
+  cfg.clock_mode = Sloth::Multiscale::ThermalClockMode::TLambda;
+  cfg.lambda0_coef = Coefficient(
+      CustomQuantity("lambda0", "W.m-1.K-1"), Scheme::Explicit,
+      std::make_shared<Sloth::Multiscale::test_rve::LinearTempConductivity>(2.0, 0.01));
+  cfg.lambda1_coef = Coefficient(
+      CustomQuantity("lambda1", "W.m-1.K-1"), Scheme::Explicit,
+      std::make_shared<Sloth::Multiscale::test_rve::LinearTempConductivity>(6.0, 0.02));
+
+  int rank = 0;
+  MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+  const std::uint64_t gid = static_cast<std::uint64_t>(rank);
+  const double T0 = 300.0;
+  const double T1 = 400.0;
+  const double T2 = 500.0;
+
+  auto clean = Sloth::Multiscale::make_alouette_thermal_rve_pool(cfg);
+  auto retried = Sloth::Multiscale::make_alouette_thermal_rve_pool(cfg);
+  clean->initialize(1, {gid}, {T0}, MPI_COMM_WORLD);
+  retried->initialize(1, {gid}, {T0}, MPI_COMM_WORLD);
+
+  // Clean run: two accepted steps with different temperature, step size and substeps.
+  clean->advance_and_homogenize(0.1, 1, {T1}, MPI_COMM_WORLD);
+  clean->commit_state();
+  clean->advance_and_homogenize(0.05, 2, {T2}, MPI_COMM_WORLD);
+  clean->commit_state();
+
+  // Retried run: reject after homogenization, retry from the same accepted state,
+  // then take the next accepted step.
+  retried->save_state();
+  retried->advance_and_homogenize(0.1, 1, {T1}, MPI_COMM_WORLD);
+  retried->restore_state();
+  REQUIRE(retried->point_result(0).tau == Catch::Approx(0.0).margin(1.0e-15));
+  retried->advance_and_homogenize(0.1, 1, {T1}, MPI_COMM_WORLD);
+  retried->commit_state();
+  retried->advance_and_homogenize(0.05, 2, {T2}, MPI_COMM_WORLD);
+  retried->commit_state();
+
+  const auto& a = clean->point_result(0);
+  const auto& b = retried->point_result(0);
+  for (int c = 0; c < 6; ++c) {
+    REQUIRE(b.lambda_star_sym[static_cast<std::size_t>(c)] ==
+            Catch::Approx(a.lambda_star_sym[static_cast<std::size_t>(c)]).margin(1.0e-12));
+  }
+  REQUIRE(b.tau == Catch::Approx(a.tau).margin(1.0e-14));
+  REQUIRE(b.phi_mean == Catch::Approx(a.phi_mean).margin(1.0e-12));
+  REQUIRE(b.plan_creations == a.plan_creations);
+}
+
+TEST_CASE("ThermalRvePool: transactional temperature-only updates, unchanged conductivity, and one-rank failure",
+          "[FFT][Multiscale]") {
+  auto cfg = transactional_base_config();
+  cfg.init_preset = "homogeneous";
+  cfg.init_phi_mean = 1.0;
+  cfg.freeze_microstructure = true;
+  cfg.scalar_map = "Threshold";
+  cfg.phi_phase0 = -1.0;
+  cfg.phi_phase1 = 1.0;
+  cfg.clock_mode = Sloth::Multiscale::ThermalClockMode::TLambda;
+  cfg.T_max = 800.0;
+  cfg.lambda0_coef = Coefficient(
+      CustomQuantity("lambda0", "W.m-1.K-1"), Scheme::Explicit,
+      std::make_shared<Sloth::Multiscale::test_rve::LinearTempConductivity>(2.0, 0.01));
+  cfg.lambda1_coef = Coefficient(
+      CustomQuantity("lambda1", "W.m-1.K-1"), Scheme::Explicit,
+      std::make_shared<Sloth::Multiscale::test_rve::LinearTempConductivity>(6.0, 0.02));
+
+  int rank = 0;
+  int size = 1;
+  MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+  MPI_Comm_size(MPI_COMM_WORLD, &size);
+  const std::uint64_t gid = static_cast<std::uint64_t>(rank);
+
+  auto pool = Sloth::Multiscale::make_alouette_thermal_rve_pool(cfg);
+  pool->initialize(1, {gid}, {300.0}, MPI_COMM_WORLD);
+  const auto r0 = pool->point_result(0);
+  REQUIRE(r0.lambda_star_sym[0] == Catch::Approx(6.0).margin(1.0e-11));  // lambda1(300)
+  const std::uint64_t plans = r0.plan_creations;
+  REQUIRE(plans > 0);
+
+  // Step 1: same temperature, unchanged conductivity.
+  pool->advance_and_homogenize(0.1, 1, {300.0}, MPI_COMM_WORLD);
+  pool->commit_state();
+  const auto r1 = pool->point_result(0);
+  REQUIRE(r1.lambda_star_sym[0] == Catch::Approx(6.0).margin(1.0e-11));
+  REQUIRE(r1.plan_creations == plans);
+
+  // Step 2: temperature-only update re-homogenizes with the new conductivity
+  // and creates no new plans.
+  pool->advance_and_homogenize(0.1, 2, {400.0}, MPI_COMM_WORLD);
+  pool->commit_state();
+  const auto r2 = pool->point_result(0);
+  REQUIRE(r2.lambda_star_sym[0] == Catch::Approx(8.0).margin(1.0e-11));  // lambda1(400)
+  REQUIRE(r2.plan_creations == plans);
+
+  // Step 3: unchanged temperature and conductivity reproduce the accepted result.
+  pool->advance_and_homogenize(0.1, 3, {400.0}, MPI_COMM_WORLD);
+  pool->commit_state();
+  const auto r3 = pool->point_result(0);
+  REQUIRE(r3.lambda_star_sym[0] == Catch::Approx(r2.lambda_star_sym[0]).margin(1.0e-15));
+  REQUIRE(r3.cell_iters == r2.cell_iters);
+  REQUIRE(r3.plan_creations == plans);
+
+  // One-rank failure: only the last rank exceeds T_max; every rank must throw
+  // uniformly, restore must discard the open trials, and a retry must succeed.
+  const double T_bad = (rank == size - 1) ? 9999.0 : 400.0;
+  REQUIRE_THROWS_AS(pool->advance_and_homogenize(0.1, 4, {T_bad}, MPI_COMM_WORLD),
+                    std::runtime_error);
+  // Failure cleanup has already restored the accepted clock on every rank.
+  REQUIRE(pool->point_result(0).tau == Catch::Approx(0.3).margin(1.0e-14));
+  // A failed attempt must not be publishable on the ranks whose local trials
+  // happened to succeed. All ranks reject commit before any accept().
+  REQUIRE_THROWS_AS(pool->commit_state(), std::runtime_error);
+  pool->restore_state();
+  REQUIRE(pool->point_result(0).tau == Catch::Approx(0.3).margin(1.0e-14));
+  pool->advance_and_homogenize(0.1, 4, {400.0}, MPI_COMM_WORLD);
+  pool->commit_state();
+  REQUIRE(pool->point_result(0).lambda_star_sym[0] == Catch::Approx(8.0).margin(1.0e-11));
+}
+
+TEST_CASE("ThermalRvePool: transactional cadence skips preserve accepted diagnostics",
+          "[FFT][Multiscale]") {
+  auto cfg = transactional_base_config();
+  cfg.init_preset = "homogeneous";
+  cfg.init_phi_mean = 0.0;
+  cfg.update_cadence = 2;
+  cfg.rve_dt_max = 0.1;
+
+  auto pool = Sloth::Multiscale::make_alouette_thermal_rve_pool(cfg);
+  pool->initialize(1, {0}, {300.0}, MPI_COMM_WORLD);
+
+  pool->advance_and_homogenize(0.1, 1, {300.0}, MPI_COMM_WORLD);
+  pool->commit_state();
+  const auto first = pool->point_result(0);
+  REQUIRE(first.tau == Catch::Approx(0.1).margin(1.0e-14));
+
+  // Step two is off cadence. Evolution still advances, but the accepted
+  // homogenization diagnostics and phase mean must be reused.
+  pool->advance_and_homogenize(0.1, 2, {300.0}, MPI_COMM_WORLD);
+  pool->commit_state();
+  const auto skipped = pool->point_result(0);
+  REQUIRE(skipped.tau == Catch::Approx(0.2).margin(1.0e-14));
+  REQUIRE(skipped.phi_mean == Catch::Approx(first.phi_mean).margin(1.0e-14));
+  REQUIRE(skipped.cell_iters == first.cell_iters);
+  REQUIRE(skipped.cell_residual == Catch::Approx(first.cell_residual).margin(1.0e-15));
+  REQUIRE(skipped.plan_creations == first.plan_creations);
+
+  // Step three is on cadence and observes the evolved phase field.
+  pool->advance_and_homogenize(0.1, 3, {300.0}, MPI_COMM_WORLD);
+  pool->commit_state();
+  const auto refreshed = pool->point_result(0);
+  REQUIRE(refreshed.tau == Catch::Approx(0.3).margin(1.0e-14));
+  REQUIRE(refreshed.phi_mean > skipped.phi_mean);
+}
+
+TEST_CASE("ThermalRvePool: transactional temperature refresh overrides cadence",
+          "[FFT][Multiscale]") {
+  auto cfg = transactional_base_config();
+  cfg.init_preset = "homogeneous";
+  cfg.init_phi_mean = 1.0;
+  cfg.freeze_microstructure = true;
+  cfg.scalar_map = "Threshold";
+  cfg.phi_phase0 = -1.0;
+  cfg.phi_phase1 = 1.0;
+  cfg.update_cadence = 3;
+  cfg.clock_mode = Sloth::Multiscale::ThermalClockMode::TLambda;
+  cfg.lambda0_coef = Coefficient(
+      CustomQuantity("lambda0", "W.m-1.K-1"), Scheme::Explicit,
+      std::make_shared<Sloth::Multiscale::test_rve::LinearTempConductivity>(2.0, 0.01));
+  cfg.lambda1_coef = Coefficient(
+      CustomQuantity("lambda1", "W.m-1.K-1"), Scheme::Explicit,
+      std::make_shared<Sloth::Multiscale::test_rve::LinearTempConductivity>(6.0, 0.02));
+
+  auto pool = Sloth::Multiscale::make_alouette_thermal_rve_pool(cfg);
+  pool->initialize(1, {0}, {300.0}, MPI_COMM_WORLD);
+  REQUIRE(pool->point_result(0).lambda_star_sym[0] == Catch::Approx(6.0).margin(1.0e-11));
+
+  pool->advance_and_homogenize(0.1, 1, {300.0}, MPI_COMM_WORLD);
+  pool->commit_state();
+
+  // Step two is off cadence, but the temperature-dependent coefficients force
+  // an explicit override and a fresh tensor.
+  pool->advance_and_homogenize(0.1, 2, {400.0}, MPI_COMM_WORLD);
+  pool->commit_state();
+  const auto forced = pool->point_result(0);
+  REQUIRE(forced.lambda_star_sym[0] == Catch::Approx(8.0).margin(1.0e-11));
+
+  // Step three is also off cadence and has unchanged temperature. It must
+  // reuse the forced result rather than setting another override.
+  pool->advance_and_homogenize(0.1, 3, {400.0}, MPI_COMM_WORLD);
+  pool->commit_state();
+  const auto skipped = pool->point_result(0);
+  REQUIRE(skipped.lambda_star_sym[0] == Catch::Approx(forced.lambda_star_sym[0]).margin(1.0e-12));
+  REQUIRE(skipped.cell_iters == forced.cell_iters);
+  REQUIRE(skipped.cell_residual == Catch::Approx(forced.cell_residual).margin(1.0e-15));
+  REQUIRE(skipped.phi_mean == Catch::Approx(forced.phi_mean).margin(1.0e-14));
+  REQUIRE(skipped.plan_creations == forced.plan_creations);
+}
+
+TEST_CASE("ThermalRvePool: transactional path refuses unmatched options loudly",
+          "[FFT][Multiscale]") {
+  // Native models such as spinodal_ch keep the legacy path.
+  {
+    auto cfg = transactional_base_config();
+    cfg.micro_equation_system_json.clear();
+    REQUIRE_THROWS_AS(Sloth::Multiscale::make_alouette_thermal_rve_pool(cfg),
+                      std::invalid_argument);
+  }
+  // Non-WillotFD green operators keep the legacy path.
+  {
+    auto cfg = transactional_base_config();
+    cfg.green_operator = "Classical";
+    REQUIRE_THROWS_AS(Sloth::Multiscale::make_alouette_thermal_rve_pool(cfg),
+                      std::invalid_argument);
+  }
+  // Anderson-off keeps the legacy path.
+  {
+    auto cfg = transactional_base_config();
+    cfg.use_anderson = false;
+    REQUIRE_THROWS_AS(Sloth::Multiscale::make_alouette_thermal_rve_pool(cfg),
+                      std::invalid_argument);
+  }
+}
+
+TEST_CASE("ThermalRvePool: transactional heterogeneous seeds and empty ranks",
+          "[FFT][Multiscale]") {
+  int rank = 0;
+  MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+  const std::size_t n_local = (rank == 0) ? 2 : 0;
+  std::vector<std::uint64_t> gids;
+  std::vector<double> initial_T;
+  if (rank == 0) {
+    gids = {11, 22};
+    initial_T = {300.0, 300.0};
+  }
+
+  auto cfg = transactional_base_config();
+  cfg.init_preset = "spinodal_noise";
+  cfg.init_noise_amp = 0.1;
+  cfg.freeze_microstructure = true;
+
+  auto pool = Sloth::Multiscale::make_alouette_thermal_rve_pool(cfg);
+  pool->initialize(n_local, gids, initial_T, MPI_COMM_WORLD);
+  pool->save_state();
+  pool->advance_and_homogenize(0.1, 1, initial_T, MPI_COMM_WORLD);
+  pool->commit_state();
+  pool->restore_state();  // no open trial: uniform no-op, must not hang
+
+  REQUIRE(pool->local_size() == n_local);
+  if (rank == 0) {
+    REQUIRE(std::abs(pool->point_result(0).phi_mean - pool->point_result(1).phi_mean) > 1.0e-8);
+  }
+}
+
+TEST_CASE("ThermalRvePool: transactional trials preserve the coupled macro checkpoint",
+          "[FFT][Multiscale]") {
+  using namespace Sloth2D;
+  const auto run_first_step = [](double initial_dt, std::vector<double>& attempts) {
+    SPA spatial("InlineSquareWithQuadrangles", 1, 0, std::make_tuple(4, 2, 1.0, 1.0));
+    auto bdr = {Boundary("lower", 0, "Neumann"), Boundary("right", 1, "Neumann"),
+                Boundary("upper", 2, "Neumann"), Boundary("left", 3, "Neumann")};
+    auto bcs = BCS(&spatial, bdr);
+    VAR tau(&spatial, bcs, "tau", Glossary::Default, 1, 0.0);
+    tau.set_additional_information("rve_tau");
+    auto upstream = VARS(tau);
+    auto downstream = VARS(VAR(&spatial, bcs, "downstream", Glossary::Default, 1, 0.0));
+
+    auto rve_params = Parameters(
+        Parameter("rve_dim", 2), Parameter("rve_nx", 8), Parameter("rve_ny", 8),
+        Parameter("init_preset", std::string("homogeneous")), Parameter("init_phi_mean", 1.0),
+        Parameter("freeze_microstructure", true), Parameter("lambda0", 1.0),
+        Parameter("lambda1", 5.0), Parameter("scalar_map", std::string("Threshold")),
+        Parameter("transactional_trials", true),
+        Parameter("micro_equation_system_json", std::string(kTransactionalEquationJson)));
+    int commits = 0;
+    TrackedFe2 fe2(rve_params, upstream, commits);
+    DynamicCoupling<VARS, PST> rves("RVE coupling");
+    rves.add(fe2);
+    Coupling downstream_coupling("Downstream coupling",
+                                 RejectLargeStep(downstream, upstream, attempts));
+
+    TimeDiscretization td(Parameters(Parameter("initial_time", 0.0), Parameter("final_time", 1.0),
+                                     Parameter("time_step", initial_dt),
+                                     Parameter("adaptive_time_step", true)),
+                          rves, downstream_coupling);
+    td.begin_solve();
+    td.step();
+    td.end_solve();
+    REQUIRE(commits == 1);
+    std::vector<double> clocks;
+    for (std::size_t e = 0; e < fe2.local_rve_count(); ++e) {
+      clocks.push_back(fe2.rve_result(e).tau);
+    }
+    return clocks;
+  };
+
+  std::vector<double> clean_attempts, retry_attempts;
+  const auto clean = run_first_step(0.25, clean_attempts);
+  const auto retried = run_first_step(1.0, retry_attempts);
+  REQUIRE(clean_attempts == std::vector<double>{0.25});
+  REQUIRE(retry_attempts == (std::vector<double>{1.0, 0.5, 0.25}));
+  REQUIRE(retried.size() == clean.size());
+  for (std::size_t e = 0; e < clean.size(); ++e) {
+    REQUIRE(clean[e] == Catch::Approx(0.25));
+    REQUIRE(retried[e] == Catch::Approx(clean[e]));
+  }
+}
+#endif

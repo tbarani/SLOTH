@@ -218,7 +218,8 @@ sloth_add_unit_test(NAME FFTLocalLaw
 
 if(SLOTH_USE_ALOUETTE)
   sloth_add_unit_test(NAME FFTRuntime
-                      SOURCES FFT/test_FFTRuntime.cpp FFT/test_FFTLifecycle.cpp)
+                      SOURCES FFT/test_FFTRuntime.cpp FFT/test_FFTLifecycle.cpp
+                              FFT/test_TypedTensors.cpp)
   sloth_add_unit_test(NAME ThermalRvePool
                       SOURCES FFT/test_ThermalRvePool.cpp)
   sloth_add_unit_test(NAME FFTReviewChecks

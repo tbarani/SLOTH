@@ -33,6 +33,7 @@
 #include <complex>
 #include <cstdint>
 #include <limits>
+#include <mutex>
 #include <numbers>
 #include <optional>
 #include <span>
@@ -52,6 +53,7 @@
 #include "alouette/core/SpectralGrid.h"
 #include "alouette/fft/FftBackend.h"
 #include "alouette/fft/HeffteBackend.h"
+#include "alouette/fft/SpectralOperators.h"
 #include "alouette/models/FissionGas.h"
 #include "alouette/models/Model.h"
 #include "alouette/physics/PhysicsPlugin.h"
@@ -93,68 +95,6 @@ double require_scalar_coeff(const Coefficients& coeffs, GlossaryType type, doubl
                                 " must be a scalar constant for this PDE kind.");
   }
   return c->compute();
-}
-
-/// Tests Alouette's 2/3 dealiasing cutoff (matching alouette::detail::filteredMode).
-inline bool filtered_mode_23(int index, int n) {
-  const int mode = (index < n / 2 + n % 2) ? index : (index - n);
-  const int edge = n / 3;
-  return mode < -edge || mode > edge;
-}
-
-/// Computes the periodic spectral gradient of a local real slab using a staged forward FFT
-/// (avoiding heFFTe 2.4.1 r2c 1D input clobber), zeroed Nyquist modes, and optional 2/3 dealias.
-void compute_spectral_gradient_slab(alouette::FftBackend& fft, const SpectralGrid& sg,
-                                    int dim, bool dealias, const double* in_slab,
-                                    std::vector<std::vector<double>>& grad_out) {
-  const auto olow = fft.outboxLow();
-  const auto ohigh = fft.outboxHigh();
-  const int onx = ohigh[0] - olow[0] + 1;
-  const int ony = ohigh[1] - olow[1] + 1;
-  const int onz = ohigh[2] - olow[2] + 1;
-  const std::size_t n_in = static_cast<std::size_t>(fft.sizeInbox());
-  const std::size_t n_out = static_cast<std::size_t>(fft.sizeOutbox());
-
-  const std::array<int, 3> N{sg.Nx, sg.Ny, sg.Nz};
-  const std::array<double, 3> L{sg.Lx, sg.Ly, sg.Lz};
-  auto wave_k = [&](int axis, int g) -> double {
-    const int n = N[static_cast<std::size_t>(axis)];
-    if (n <= 1) return 0.0;
-    if (n % 2 == 0 && g == n / 2) return 0.0;
-    const int m = (g <= n / 2) ? g : (g - n);
-    return 2.0 * std::numbers::pi * static_cast<double>(m) / L[static_cast<std::size_t>(axis)];
-  };
-
-  std::vector<double> in_buf(n_in, 0.0);
-  std::copy_n(in_slab, n_in, in_buf.data());
-  std::vector<std::complex<double>> u_hat(n_out);
-  std::vector<std::complex<double>> du_hat(n_out);
-  fft.forward(in_buf.data(), u_hat.data());
-
-  grad_out.resize(static_cast<std::size_t>(dim));
-  for (int c = 0; c < dim; ++c) {
-    for (int k = 0; k < onz; ++k) {
-      const int gk = olow[2] + k;
-      const bool fk = dealias && filtered_mode_23(gk, sg.Nz);
-      for (int j = 0; j < ony; ++j) {
-        const int gj = olow[1] + j;
-        const bool fj = dealias && filtered_mode_23(gj, sg.Ny);
-        for (int i = 0; i < onx; ++i) {
-          const int gi = olow[0] + i;
-          const std::size_t q = static_cast<std::size_t>(i + onx * (j + ony * k));
-          if (fk || fj || (dealias && filtered_mode_23(gi, sg.Nx))) {
-            du_hat[q] = std::complex<double>(0.0, 0.0);
-          } else {
-            const int gidx = (c == 0) ? gi : ((c == 1) ? gj : gk);
-            const double kc = wave_k(c, gidx);
-            du_hat[q] = std::complex<double>(0.0, kc) * u_hat[q];
-          }
-        }
-      }
-    }
-    grad_out[static_cast<std::size_t>(c)].resize(n_in);
-    fft.inverse(du_hat.data(), grad_out[static_cast<std::size_t>(c)].data());
-  }
 }
 
 /// Checks finiteness, symmetry, and positive-definiteness of an n x n matrix via Cholesky
@@ -1038,8 +978,8 @@ class SlothSpectralModel final : public Model {
     }
   }
 
-  void set_spectral_fft(alouette::FftBackend* fft, bool dealias) {
-    spectral_fft_ = fft;
+  void set_spectral_operators(alouette::SpectralOperators* ops, bool dealias) {
+    spectral_operators_ = ops;
     spectral_dealias_ = dealias;
   }
 
@@ -1795,9 +1735,9 @@ class SlothSpectralModel final : public Model {
     if (has_grand_potential_) {
       std::string rec_err;
       try {
-        if (spectral_fft_ == nullptr) {
+        if (spectral_operators_ == nullptr) {
           throw std::runtime_error(
-              "SlothSpectralModel: spectral FFT backend missing for GrandPotentialSpecies "
+              "SlothSpectralModel: spectral operators missing for GrandPotentialSpecies "
               "fluxDensity.");
         }
         recover_gp_state(u, w, aux_buf, coords, &chi_all);
@@ -1818,13 +1758,40 @@ class SlothSpectralModel final : public Model {
       const double* h_w = w.HostRead();
       grad_mu.resize(static_cast<std::size_t>(n_s));
       std::vector<double> mu_slab(npts, 0.0);
+      const auto shape = spectral_operators_->plan().realShape();
+      const auto origin = spectral_operators_->plan().origin();
+      const auto filter = spectral_dealias_ ? alouette::SpectralFilter::TwoThirds
+                                            : alouette::SpectralFilter::None;
       for (int s = 0; s < n_s; ++s) {
         const std::size_t a = static_cast<std::size_t>(n_nonconserved_ + s);
         for (std::size_t q = 0; q < npts; ++q) {
           mu_slab[q] = h_w[q * nf + a];
         }
-        compute_spectral_gradient_slab(*spectral_fft_, grid_, dim, spectral_dealias_,
-                                       mu_slab.data(), grad_mu[static_cast<std::size_t>(s)]);
+
+        auto& grad = grad_mu[static_cast<std::size_t>(s)];
+        grad.resize(static_cast<std::size_t>(dim));
+        for (int c = 0; c < dim; ++c) {
+          grad[static_cast<std::size_t>(c)].resize(npts);
+        }
+        std::array<std::vector<double>, 3> unused;
+        for (int c = dim; c < 3; ++c) {
+          unused[static_cast<std::size_t>(c)].resize(npts);
+        }
+
+        const auto in_binding = alouette::FieldBinding::contiguous(
+            "grad_mu_in", mu_slab.data(), shape, origin,
+            alouette::FieldAccessMode::ReadOnly);
+        const Field<double> in_field(in_binding);
+        auto out_binding = [&](int c, const char* name) {
+          double* data = c < dim ? grad[static_cast<std::size_t>(c)].data()
+                                 : unused[static_cast<std::size_t>(c)].data();
+          return alouette::FieldBinding::contiguous(
+              name, data, shape, origin, alouette::FieldAccessMode::ReadWrite);
+        };
+        Field<double> out_x(out_binding(0, "grad_mu_x"));
+        Field<double> out_y(out_binding(1, "grad_mu_y"));
+        Field<double> out_z(out_binding(2, "grad_mu_z"));
+        spectral_operators_->gradient(in_field, out_x, out_y, out_z, filter);
       }
     }
 
@@ -2242,7 +2209,7 @@ class SlothSpectralModel final : public Model {
   bool has_variational_energy_{false};
   int max_gp_aux_{0};
   mutable bool pending_gp_aux_validation_{false};
-  alouette::FftBackend* spectral_fft_{nullptr};
+  alouette::SpectralOperators* spectral_operators_{nullptr};
   bool spectral_dealias_{true};
   mutable std::vector<double> last_mu_cache_;
   mutable bool last_mu_cache_valid_{false};
@@ -2262,7 +2229,6 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
                                   : SpectralGrid(config.nx, config.ny, config.nz, config.lx,
                                                  config.ly, config.lz);
     const FftKind fft_kind = config.r2c ? FftKind::R2C : FftKind::C2C;
-    fft_kind_ = fft_kind;
     auto to_opaque = []<typename Comm>(Comm c) noexcept -> void* {
       if constexpr (std::is_pointer_v<Comm>) {
         return reinterpret_cast<void*>(c);
@@ -2270,7 +2236,8 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
         return reinterpret_cast<void*>(static_cast<std::uintptr_t>(c));
       }
     };
-    void* opaque_comm = to_opaque(comm_);
+    opaque_comm_ = to_opaque(comm_);
+    void* opaque_comm = opaque_comm_;
 
     alouette::Parameters ap;
     for (const auto& [k, v] : config.native_params) {
@@ -2279,19 +2246,19 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
 
     if (!config.equation_system_json.empty()) {
 #if __has_include("alouette/equations/Runtime.h")
-      std::optional<alouette::ResolvedSystem> system;
+      has_equation_system_ = true;
       alouette::core::collectiveGuard(opaque_comm, "equation_system_json", [&] {
         if (!config.physics_json_spec.empty() || !config.plugin_library.empty() ||
             !config.native_model_name.empty() || !config.native_params.empty() ||
             !config.field_kinds.empty() || !config.field_coefficients.empty()) {
           throw std::invalid_argument("Cannot combine equations with another physics definition.");
         }
-        system.emplace(alouette::resolve(
+        equation_system_.emplace(alouette::resolve(
             alouette::equationSystemFromJson(config.equation_system_json)));
-        std::vector<bool> bound(system->nFields());
+        std::vector<bool> bound(equation_system_->nFields());
         auto bind = [&](const auto& names, bool frozen, auto& slots) {
           for (const auto& name : names) {
-            const auto& field = system->field(name);
+            const auto& field = equation_system_->field(name);
             if (field.isFrozen() != frozen || bound[field.slot])
               throw std::invalid_argument("Duplicate or wrong-role equation field: " + name);
             bound[field.slot] = true;
@@ -2303,10 +2270,12 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
         if (std::find(bound.begin(), bound.end(), false) != bound.end())
           throw std::invalid_argument("Every equation field and input must be bound by name.");
       });
-      alouette::verifyCollectiveAgreement(*system, opaque_comm);
-      has_energy_ = system->hasEnergy();
-      model_ = alouette::assembleSpectral(*system);
+      alouette::verifyCollectiveAgreement(*equation_system_, opaque_comm);
+      has_energy_ = equation_system_->hasEnergy();
+      model_ = alouette::assembleSpectral(*equation_system_);
       model_->setMpiComm(opaque_comm);
+      evolved_names_ = config.equation_fields;
+      input_names_ = config.equation_inputs;
 #else
       throw std::invalid_argument("equation_system_json requires Alouette equations/Runtime.h");
 #endif
@@ -2370,23 +2339,23 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
 
     if (sloth_model_ != nullptr &&
         (sloth_model_->has_variational_energy() || sloth_model_->has_grand_potential())) {
-      aux_fft_ = alouette::makeHeffteBackend(
-          fft_kind_, config.nx, config.ny, (config.dim == 2) ? 1 : config.nz, opaque_comm);
-      if (aux_fft_->inboxLow() != spec_.local_low || aux_fft_->inboxHigh() != spec_.local_high) {
-        throw std::runtime_error(
-            "AlouetteSpectralBackend: auxiliary FFT inbox does not match solver pencil.");
-      }
-      sloth_model_->set_spectral_fft(aux_fft_.get(), config.dealias);
+      sloth_model_->set_spectral_operators(&solver_->spectralOperators(), config.dealias);
     }
 
-    saved_fields_.assign(static_cast<std::size_t>(solver_->nFields()),
-                         std::vector<double>(spec_.local_size(), 0.0));
+    if (has_equation_system_) {
+      equation_evolved_slabs_.assign(
+          evolved_.size(), std::vector<double>(spec_.local_size(), 0.0));
+    }
+    const std::size_t snapshot_fields =
+        has_equation_system_ ? evolved_.size()
+                             : static_cast<std::size_t>(solver_->nFields());
+    saved_fields_.assign(snapshot_fields, std::vector<double>(spec_.local_size(), 0.0));
     teardown_id_ = register_teardown_hook([this]() {
       if (sloth_model_ != nullptr) {
-        sloth_model_->set_spectral_fft(nullptr, true);
+        sloth_model_->set_spectral_operators(nullptr, true);
       }
-      aux_fft_.reset();
       abm_ = nullptr;
+      equation_bound_ = false;
       solver_.reset();
       sloth_model_ = nullptr;
       model_.reset();
@@ -2399,26 +2368,33 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
       teardown_id_ = 0;
     }
     if (sloth_model_ != nullptr) {
-      sloth_model_->set_spectral_fft(nullptr, true);
+      sloth_model_->set_spectral_operators(nullptr, true);
     }
-    aux_fft_.reset();
   }
 
   const StructuredGridSpec& grid_spec() const override { return spec_; }
   int n_fields() const override {
-    return evolved_.empty() ? solver_->nFields() : static_cast<int>(evolved_.size());
+    return has_equation_system_ ? static_cast<int>(evolved_.size()) : solver_->nFields();
   }
   bool has_lyapunov() const override { return has_energy_; }
 
   std::span<double> mutable_field_slab(int field) override {
     mu_cache_valid_ = false;
     if (sloth_model_ != nullptr) sloth_model_->invalidate_mu_cache();
+    if (has_equation_system_) {
+      auto& slab = equation_evolved_slabs_.at(static_cast<std::size_t>(field));
+      return {slab.data(), slab.size()};
+    }
     const int mf = model_slot(field);
     auto& f = solver_->field(mf);
     return {f.hostData(), f.size()};
   }
 
   std::span<const double> field_slab(int field) const override {
+    if (has_equation_system_) {
+      const auto& slab = equation_evolved_slabs_.at(static_cast<std::size_t>(field));
+      return {slab.data(), slab.size()};
+    }
     const int mf = model_slot(field);
     const auto& f = solver_->field(mf);
     return {f.hostData(), f.size()};
@@ -2426,6 +2402,10 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
 
   void finalize_initial_state() override {
     require_inputs();
+    if (has_equation_system_) {
+      ensure_equation_bindings();
+      return;
+    }
     if (sloth_model_ != nullptr && sloth_model_->has_chemical_potential_fields()) {
       const int nf = solver_->nFields();
       std::vector<Field<double>*> ptrs;
@@ -2460,14 +2440,21 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
   }
 
   void set_auxiliary_slabs(const std::vector<std::span<const double>>& aux_slabs) override {
-    if (!evolved_.empty()) {
-      if (aux_slabs.size() != inputs_.size())
-        throw std::invalid_argument("Wrong number of equation input slabs.");
-      for (auto slab : aux_slabs)
-        if (slab.size() != spec_.local_size())
-          throw std::invalid_argument("Wrong equation input slab size.");
-      for (std::size_t i = 0; i < inputs_.size(); ++i)
-        std::copy(aux_slabs[i].begin(), aux_slabs[i].end(), solver_->field(inputs_[i]).hostData());
+    if (has_equation_system_) {
+      alouette::core::collectiveGuard(opaque_comm_, "equation input slabs", [&] {
+        if (aux_slabs.size() != inputs_.size())
+          throw std::invalid_argument("Wrong number of equation input slabs.");
+        for (auto slab : aux_slabs)
+          if (slab.size() != static_cast<std::size_t>(spec_.local_size()))
+            throw std::invalid_argument("Wrong equation input slab size.");
+      });
+      bool changed = equation_input_slabs_.size() != aux_slabs.size();
+      for (std::size_t i = 0; !changed && i < aux_slabs.size(); ++i)
+        changed = equation_input_slabs_[i].data() != aux_slabs[i].data();
+      equation_input_slabs_.assign(aux_slabs.begin(), aux_slabs.end());
+      if (changed) equation_bound_ = false;
+      inputs_ready_ = false;
+      ensure_equation_bindings();
       inputs_ready_ = true;
       return;
     }
@@ -2486,7 +2473,9 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
   double time() const override { return solver_->time(); }
 
   void step(double dt, int substeps) override {
+    std::lock_guard<std::mutex> lock(spectral_operator_mutex_);
     require_inputs();
+    if (has_equation_system_) ensure_equation_bindings();
     mu_cache_valid_ = false;
     solver_->setDt(dt);
     solver_->setSubsteps(std::max(1, substeps));
@@ -2496,6 +2485,7 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
   SpectralStepDiagnostics diagnostics() const override { return step_diagnostics(true); }
 
   SpectralStepDiagnostics step_diagnostics(bool include_lyapunov) const override {
+    std::lock_guard<std::mutex> lock(spectral_operator_mutex_);
     SpectralStepDiagnostics d;
     d.time = solver_->time();
     d.finite = true;
@@ -2521,11 +2511,17 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
   }
 
   void save_internal_state() override {
-    saved_inputs_ready_ = inputs_ready_;
     saved_time_ = solver_->time();
-    for (int a = 0; a < solver_->nFields(); ++a) {
-      const auto& f = solver_->field(a);
-      std::copy_n(f.hostData(), f.size(), saved_fields_[static_cast<std::size_t>(a)].data());
+    if (has_equation_system_) {
+      for (std::size_t i = 0; i < evolved_.size(); ++i) {
+        const auto& slab = equation_evolved_slabs_[i];
+        std::copy(slab.begin(), slab.end(), saved_fields_[i].data());
+      }
+    } else {
+      for (int a = 0; a < solver_->nFields(); ++a) {
+        const auto& f = solver_->field(a);
+        std::copy_n(f.hostData(), f.size(), saved_fields_[static_cast<std::size_t>(a)].data());
+      }
     }
     if (abm_ != nullptr) {
       saved_abm_history_ = abm_->stageCheckpointHistory();
@@ -2534,13 +2530,19 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
   }
 
   void restore_internal_state() override {
-    inputs_ready_ = saved_inputs_ready_;
     mu_cache_valid_ = false;
     if (sloth_model_ != nullptr) sloth_model_->invalidate_mu_cache();
     solver_->setTime(saved_time_);
-    for (int a = 0; a < solver_->nFields(); ++a) {
-      auto& f = solver_->field(a);
-      std::copy_n(saved_fields_[static_cast<std::size_t>(a)].data(), f.size(), f.hostData());
+    if (has_equation_system_) {
+      for (std::size_t i = 0; i < evolved_.size(); ++i)
+        std::copy(saved_fields_[i].begin(), saved_fields_[i].end(),
+                  equation_evolved_slabs_[i].data());
+      inputs_ready_ = inputs_.empty();
+    } else {
+      for (int a = 0; a < solver_->nFields(); ++a) {
+        auto& f = solver_->field(a);
+        std::copy_n(saved_fields_[static_cast<std::size_t>(a)].data(), f.size(), f.hostData());
+      }
     }
     if (abm_ != nullptr && has_saved_abm_history_) {
       abm_->stageCheckpointHistoryRestore(saved_abm_history_);
@@ -2550,7 +2552,7 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
 
  private:
   int model_slot(int field) const {
-    if (!evolved_.empty()) return evolved_.at(field);
+    if (has_equation_system_) return evolved_.at(static_cast<std::size_t>(field));
     return sloth_model_ ? sloth_model_->user_to_model(field) : field;
   }
 
@@ -2559,13 +2561,66 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
       throw std::logic_error("Supply all equation input slabs before solving.");
   }
 
+  void ensure_equation_bindings() {
+    if (!has_equation_system_) return;
+    const int local_rebind = equation_bound_ ? 0 : 1;
+    int global_rebind = 0;
+    MPI_Allreduce(&local_rebind, &global_rebind, 1, MPI_INT, MPI_MAX, comm_);
+    if (global_rebind != 0) rebind_equation_fields();
+  }
+
+  void rebind_equation_fields() {
+#if __has_include("alouette/equations/Runtime.h")
+    equation_bound_ = false;
+    const auto shape = solver_->localShape();
+    const std::array<int, 3> offsets{
+        solver_->localX0(), solver_->localY0(), solver_->localZ0()};
+    std::vector<alouette::FieldBinding> bindings;
+    alouette::core::collectiveGuard(
+        opaque_comm_, "equation field binding description", [&] {
+          bindings.clear();
+          bindings.reserve(evolved_names_.size() + input_names_.size());
+          for (std::size_t i = 0; i < evolved_names_.size(); ++i) {
+            auto& slab = equation_evolved_slabs_.at(i);
+            bindings.push_back(alouette::FieldBinding::contiguous(
+                evolved_names_.at(i), slab.data(), shape, offsets,
+                alouette::FieldAccessMode::ReadWrite));
+          }
+          for (std::size_t i = 0; i < input_names_.size(); ++i) {
+            const auto slab = equation_input_slabs_.at(i);
+            bindings.push_back(alouette::FieldBinding::contiguous(
+                input_names_.at(i), slab.data(), shape, offsets,
+                alouette::FieldAccessMode::ReadOnly));
+          }
+        });
+    alouette::core::collectiveGuard(
+        opaque_comm_, "equation field solver rebinding", [&] {
+          const auto fields = alouette::borrowSpectralFields(
+              *equation_system_, shape, offsets, bindings, opaque_comm_);
+          if (fields.size() != static_cast<std::size_t>(solver_->nFields()))
+            throw std::runtime_error("Wrong borrowed equation field count.");
+          for (int slot = 0; slot < solver_->nFields(); ++slot)
+            solver_->field(slot).rebind(fields[static_cast<std::size_t>(slot)].binding());
+        });
+    equation_bound_ = true;
+#else
+    throw std::logic_error("Equation field binding requires Alouette equations/Runtime.h");
+#endif
+  }
+
   std::vector<int> evolved_, inputs_;
+  std::vector<std::string> evolved_names_, input_names_;
+  std::vector<std::vector<double>> equation_evolved_slabs_;
+  std::vector<std::span<const double>> equation_input_slabs_;
+#if __has_include("alouette/equations/Runtime.h")
+  std::optional<alouette::ResolvedSystem> equation_system_;
+#endif
+  bool has_equation_system_{false};
+  bool equation_bound_{false};
   bool inputs_ready_{false};
-  bool saved_inputs_ready_{false};
   bool has_energy_{true};
 
   double compute_variational_lyapunov() const {
-    const auto& sg = sloth_model_->solver_grid();
     const int nf = solver_->nFields();
     const int dim = spec_.dim;
     const int lnx = spec_.local_nx();
@@ -2576,30 +2631,40 @@ class AlouetteSpectralEngine final : public SpectralPdeEngine {
     flat_derivs.reserve(static_cast<std::size_t>(nf * dim));
     ConstFields u;
     u.reserve(static_cast<std::size_t>(nf));
-    std::vector<std::vector<double>> grad_a;
 
+    auto& ops = solver_->spectralOperators();
+    std::optional<Field<double>> dummy_y;
+    std::optional<Field<double>> dummy_z;
+    if (dim <= 1) dummy_y.emplace("grad_dummy_y", lnx, lny, lnz);
+    if (dim <= 2) dummy_z.emplace("grad_dummy_z", lnx, lny, lnz);
     for (int a = 0; a < nf; ++a) {
       const auto& f = solver_->field(a);
       u.emplace_back(std::cref(f));
-      compute_spectral_gradient_slab(*aux_fft_, sg, dim, false, f.hostData(), grad_a);
+
+      const std::size_t base = flat_derivs.size();
       for (int c = 0; c < dim; ++c) {
         flat_derivs.emplace_back("diag_grad", lnx, lny, lnz);
-        std::copy_n(grad_a[static_cast<std::size_t>(c)].data(),
-                    grad_a[static_cast<std::size_t>(c)].size(),
-                    flat_derivs.back().hostData());
       }
+
+      // gradient() always writes three components; reuse any unused trailing outputs.
+      Field<double>& out_x = flat_derivs[base];
+      Field<double>& out_y = (dim > 1) ? flat_derivs[base + 1] : *dummy_y;
+      Field<double>& out_z = (dim > 2) ? flat_derivs[base + 2] : *dummy_z;
+
+      // No filter for variational energy diagnostics.
+      ops.gradient(f, out_x, out_y, out_z, alouette::SpectralFilter::None);
     }
     return sloth_model_->compute_total_lyapunov(u, flat_derivs, comm_);
   }
 
   MPI_Comm comm_;
-  FftKind fft_kind_{FftKind::R2C};
+  mutable std::mutex spectral_operator_mutex_;
+  void* opaque_comm_{nullptr};
   StructuredGridSpec spec_;
   std::unique_ptr<Model> model_;
   SlothSpectralModel* sloth_model_{nullptr};
   std::unique_ptr<StabilizedSemiImplicit> solver_;
   AdamsBashforthMoulton* abm_{nullptr};
-  std::unique_ptr<alouette::FftBackend> aux_fft_;
   double saved_time_{0.0};
   std::vector<std::vector<double>> saved_fields_;
   alouette::CheckpointHistoryPayload saved_abm_history_;

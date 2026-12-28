@@ -317,9 +317,6 @@ class AlouetteThermalEngine final : public ThermalCellEngine {
 
   ThermalSolveResult solve(const ThermalSolveOptions& opts) override {
     ThermalSolveResult res;
-    if (!opts.sweep_unit_loads) {
-      res.lambda_star.fill(std::numeric_limits<double>::quiet_NaN());
-    }
     res.converged = true;
     const auto solve_load = [&] {
       const bool ok = cell_->solve(opts.max_iter, opts.eta_tol);
@@ -328,31 +325,28 @@ class AlouetteThermalEngine final : public ThermalCellEngine {
       res.residual = std::max(res.residual, cell_->residual());
     };
 
-    int requested_unit_axis = -1;
+    bool requested_load_active = false;
     if (opts.sweep_unit_loads) {
-      for (int j = 0; j < spec_.dim; ++j) {
-        std::array<double, 3> load{0.0, 0.0, 0.0};
-        load[static_cast<std::size_t>(j)] = 1.0;
-        if (load == opts.macro_gradient) requested_unit_axis = j;
+      const auto tensor = cell_->solveConductivityTensor(opts.max_iter, opts.eta_tol);
+      res.iterations = tensor.iterations;
+      res.residual = tensor.residual;
+      res.converged = tensor.converged && tensor.values.has_value();
+      if (res.converged) {
+        res.lambda_star = *tensor.values;
+        // The typed sweep leaves the last coordinate load active.
+        std::array<double, 3> last_load{};
+        last_load[static_cast<std::size_t>(spec_.dim - 1)] = 1.0;
+        requested_load_active = opts.macro_gradient == last_load;
       }
-      // If the requested experiment is already part of the sweep, solve it last.
-      const int first = (requested_unit_axis + 1) % spec_.dim;
-      for (int k = 0; k < spec_.dim; ++k) {
-        const int j = (first + k) % spec_.dim;
-        std::array<double, 3> load{0.0, 0.0, 0.0};
-        load[static_cast<std::size_t>(j)] = 1.0;
-        cell_->setAppliedGradient(load);
-        solve_load();
-        for (int i = 0; i < spec_.dim; ++i) {
-          res.lambda_star[static_cast<std::size_t>(i * 3 + j)] = cell_->effective(i, j);
-        }
-      }
-      res.has_lambda_star = res.converged;
     }
-    if (requested_unit_axis < 0) {
+    if (!requested_load_active) {
       // A sweep leaves an unrelated unit-load iterate; don't warm-start from it.
       cell_->setMacroGradient(opts.macro_gradient, opts.sweep_unit_loads || !opts.warm_start);
       solve_load();
+    }
+    res.has_lambda_star = opts.sweep_unit_loads && res.converged;
+    if (!res.has_lambda_star) {
+      res.lambda_star.fill(std::numeric_limits<double>::quiet_NaN());
     }
     for (int a = 0; a < spec_.dim; ++a) {
       res.mean_current[static_cast<std::size_t>(a)] = cell_->meanCurrent(a);

@@ -76,6 +76,9 @@ class MechanicsLocalLaw {
   /// Return true if compute_stress_and_tangent() is implemented.
   virtual bool supports_tangent() const { return false; }
 
+  /// Return true for stateless laws that can sweep unit-load secants without advancing history.
+  virtual bool supports_unit_load_sweep() const { return false; }
+
   /// Evaluate stress and 36-component row-major tangent K[a*6+b] (TFEL true shear).
   virtual void compute_stress_and_tangent(const std::array<std::span<const double>, 6>& strain,
                                           const std::array<std::span<double>, 6>& stress,
@@ -151,6 +154,8 @@ struct MechanicsSolveOptions {
   bool use_anderson{true};
   bool r2c{true};
   std::string green_operator{"WillotHEX1"};  ///< "WillotHEX1" | "Continuum"
+  /// Opt-in effective-secant sweep for supported stateless linear fixed-point solves.
+  bool sweep_unit_loads{false};
 };
 
 /// Diagnostics returned by one steady FFT mechanics solve.
@@ -160,6 +165,10 @@ struct MechanicsSolveResult {
   double residual{0.0};
   std::array<double, 6> mean_stress{};
   std::array<double, 6> mean_strain{};
+  /// Row-major 6x6 effective secant <sigma_row^(unit strain_column)> in TFEL true-shear order.
+  /// In 2D the zz column is inactive and zero; valid only when has_stiffness is true.
+  std::array<double, 36> stiffness{};
+  bool has_stiffness{false};
 };
 
 /// Backend-independent interface for a distributed steady tensor FFT mechanics solver.

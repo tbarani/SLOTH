@@ -70,6 +70,8 @@ class IsotropicLinearElasticLaw final : public MechanicsLocalLaw {
 
   bool supports_tangent() const override { return true; }
 
+  bool supports_unit_load_sweep() const override { return true; }
+
   void compute_stress_and_tangent(const std::array<std::span<const double>, 6>& strain,
                                   const std::array<std::span<double>, 6>& stress,
                                   const std::array<std::span<double>, 36>& tangent) override;

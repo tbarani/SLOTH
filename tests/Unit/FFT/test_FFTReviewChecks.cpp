@@ -856,9 +856,44 @@ TEST_CASE("FFTReview P2: time-dependent mechanics and thermal reject silent reus
                                      Parameter("time_step", 1.0)),
                           cc);
     td.solve();
+    REQUIRE(pb.last_result().has_lambda_star);
     REQUIRE(pb.last_result().mean_current[0] == Catch::Approx(3.0).margin(1.0e-10));
+    REQUIRE(pb.last_result().mean_current[1] == Catch::Approx(0.0).margin(1.0e-10));
     REQUIRE(pb.last_result().lambda_star[0] == Catch::Approx(3.0).margin(1.0e-10));
+    REQUIRE(pb.last_result().lambda_star[1] == Catch::Approx(0.0).margin(1.0e-10));
+    REQUIRE(pb.last_result().lambda_star[3] == Catch::Approx(0.0).margin(1.0e-10));
+    REQUIRE(pb.last_result().lambda_star[4] == Catch::Approx(3.0).margin(1.0e-10));
   }
+}
+
+TEST_CASE("FFTReview: rotated conductivity sweep preserves a non-axis load", "[FFT][Review]") {
+  using namespace Sloth2D;
+  SPA spatial("InlineSquareWithQuadrangles", 1, 0, std::make_tuple(4, 4, 1.0, 1.0));
+  auto bdr = {Boundary("lower", 0, "Neumann"), Boundary("right", 1, "Neumann"),
+              Boundary("upper", 2, "Neumann"), Boundary("left", 3, "Neumann")};
+  auto bcs = BCS(&spatial, bdr);
+  VAR fx(&spatial, bcs, "flux_x", Glossary::Default, 1, 0.0);
+  fx.set_additional_information("flux_x");
+  auto vars = VARS(fx);
+  Coefficients coefs(Coefficient(CustomQuantity("conductivity_xx", "W.m-1.K-1"), 5.0),
+                     Coefficient(CustomQuantity("conductivity_yy", "W.m-1.K-1"), 2.0),
+                     Coefficient(CustomQuantity("conductivity_xy", "W.m-1.K-1"), 1.2));
+  auto params = Parameters(Parameter("dim", 2), Parameter("nx", 4), Parameter("ny", 4),
+                           Parameter("lx", 1.0), Parameter("ly", 1.0), Parameter("G_x", 2.0),
+                           Parameter("G_y", -1.0), Parameter("sweep_unit_loads", true));
+  PB_FFT_THERMAL pb("Rotated", params, vars, {coefs});
+  auto cc = Coupling("RotatedC", pb);
+  TimeDiscretization td(Parameters(Parameter("initial_time", 0.0), Parameter("final_time", 1.0),
+                                   Parameter("time_step", 1.0)), cc);
+  td.solve();
+  const auto& result = pb.last_result();
+  REQUIRE(result.has_lambda_star);
+  REQUIRE(result.lambda_star[0] == Catch::Approx(5.0).margin(1.e-10));
+  REQUIRE(result.lambda_star[1] == Catch::Approx(1.2).margin(1.e-10));
+  REQUIRE(result.lambda_star[3] == Catch::Approx(1.2).margin(1.e-10));
+  REQUIRE(result.lambda_star[4] == Catch::Approx(2.0).margin(1.e-10));
+  REQUIRE(result.mean_current[0] == Catch::Approx(8.8).margin(1.e-10));
+  REQUIRE(result.mean_current[1] == Catch::Approx(0.4).margin(1.e-10));
 }
 
 TEST_CASE("FFTReview P2: adaptive rejection rollback matches clean run in mechanics and thermal",
@@ -1530,65 +1565,219 @@ TEST_CASE("FFTReview: one-rank GP flux recovery failure throws collectively with
 }
 
 #if __has_include("alouette/equations/Runtime.h")
-TEST_CASE("FFTReview: equation-system JSON binds evolved c and drives it from auxiliary T",
-          "[FFT][Review][Equations]") {
-  using namespace Sloth::FFT;
-  constexpr int N = 16;
-  constexpr double dt = 0.01, rate = 0.02, c0 = 0.2, T_hot = 0.8, T_cold = 0.0;
+namespace {
 
-  // Inner equationSystem of alouette examples/17_composable_equations/driven.json, with
-  // explicit "energyPolicy": "none" so resolve() derives no diagnostic CH energy.
-  const std::string json = R"json({"version": 1, "name": "driven", "energyPolicy": "none",
+constexpr int kEquationN = 16;
+constexpr double kEquationDt = 0.01;
+constexpr double kEquationRate = 0.02;
+constexpr double kEquationC0 = 0.2;
+constexpr double kEquationTHot = 0.8;
+constexpr double kEquationTCold = 0.0;
+
+std::string equation_json(const std::string& energy_policy) {
+  // T deliberately occupies canonical slot zero and c a later slot.
+  return std::string(R"json({"version": 1, "name": "driven", "energyPolicy": ")json") +
+         energy_policy + R"json(",
     "parameters": {"rate": 0.02},
-    "fields": [{"name": "c", "role": "evolved", "layout": "conserved"},
-               {"name": "T", "role": "input", "layout": "nonconserved"}],
+    "fields": [{"name": "T", "role": "input", "layout": "nonconserved"},
+               {"name": "c", "role": "evolved", "layout": "conserved"}],
     "equations": [{"target": "c", "timeCoefficient": 1.0, "rhs": [
       {"kind": "cahn_hilliard", "mobility": 0.6, "kappa": 0.15,
        "bulkLaw": {"kind": "symmetric_double_well", "scale": 1.0}},
       {"kind": "reaction", "expr": "rate*(T-c)"}]}]})json";
-  AlouetteSpectralConfig cfg;
-  cfg.dim = 2; cfg.nx = cfg.ny = N; cfg.lx = cfg.ly = 1.0; cfg.initial_dt = dt;
-  cfg.equation_system_json = json;
+}
+
+Sloth::FFT::AlouetteSpectralConfig equation_config(
+    const std::string& energy_policy = "none") {
+  Sloth::FFT::AlouetteSpectralConfig cfg;
+  cfg.dim = 2;
+  cfg.nx = cfg.ny = kEquationN;
+  cfg.lx = cfg.ly = 1.0;
+  cfg.initial_dt = kEquationDt;
+  cfg.equation_system_json = equation_json(energy_policy);
   cfg.equation_fields = {"c"};
   cfg.equation_inputs = {"T"};
-  AlouetteSpectralConfig bad = cfg;
+  return cfg;
+}
+
+double equation_mean(const std::span<const double>& slab) {
+  double local = 0.0, global = 0.0;
+  for (double value : slab) local += value;
+  MPI_Allreduce(&local, &global, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+  return global / (kEquationN * kEquationN);
+}
+
+double equation_next(double mean, double temperature) {
+  return temperature + (mean - temperature) * (1.0 - kEquationDt * kEquationRate);
+}
+
+void require_uniform(const std::vector<double>& values, double expected) {
+  REQUIRE(std::ranges::all_of(values,
+                              [expected](double value) { return value == expected; }));
+}
+
+}  // namespace
+
+TEST_CASE("FFTReview: equation bindings match uniform trajectory and roll back evolved state",
+          "[FFT][Review][Equations]") {
+  using namespace Sloth::FFT;
+  const auto cfg = equation_config();
+  auto bad = cfg;
   bad.equation_fields = {"c_typo"};
   REQUIRE_THROWS_AS(make_alouette_spectral_engine(MPI_COMM_WORLD, bad), std::runtime_error);
-  bad = cfg; bad.equation_inputs = {"T_typo"};
+  bad = cfg;
+  bad.equation_inputs = {"T_typo"};
   REQUIRE_THROWS_AS(make_alouette_spectral_engine(MPI_COMM_WORLD, bad), std::runtime_error);
-  bad = cfg; bad.native_model_name = "fission_gas";
+  bad = cfg;
+  bad.native_model_name = "fission_gas";
   REQUIRE_THROWS_AS(make_alouette_spectral_engine(MPI_COMM_WORLD, bad), std::runtime_error);
+
   auto engine = make_alouette_spectral_engine(MPI_COMM_WORLD, cfg);
   REQUIRE(engine->n_fields() == 1);
-  std::ranges::fill(engine->mutable_field_slab(0), c0);
-  const std::vector<double> hot(engine->grid_spec().local_size(), T_hot);
-  const std::vector<double> cold(engine->grid_spec().local_size(), T_cold);
+  const auto c_slab = engine->mutable_field_slab(0);
+  std::ranges::fill(c_slab, kEquationC0);
+  std::vector<double> hot(engine->grid_spec().local_size(), kEquationTHot);
+  std::vector<double> cold(engine->grid_spec().local_size(), kEquationTCold);
   engine->set_auxiliary_slabs({std::span<const double>(hot)});
   engine->finalize_initial_state();
-  engine->step(dt, 1);
-  auto mean = [](const std::span<const double>& s) {
-    double local = 0.0, global = 0.0;
-    for (double v : s) local += v;
-    MPI_Allreduce(&local, &global, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
-    return global / (N * N);
-  };
-  // Uniform c, T: only the explicit reaction moves the mean: m -> T + (m - T)(1 - dt*rate).
-  auto next = [](double m, double T) { return T + (m - T) * (1.0 - dt * rate); };
-  const double mean1 = mean(engine->export_field_slab(0));
-  REQUIRE(mean1 == Catch::Approx(next(c0, T_hot)).margin(1.0e-12));
+  REQUIRE(engine->field_slab(0).data() == c_slab.data());
+  REQUIRE(engine->export_field_slab(0).data() == c_slab.data());
+  REQUIRE_THROWS_AS(engine->export_field_slab(1), std::out_of_range);
+
+  engine->step(kEquationDt, 1);
+  const double mean1 = equation_mean(engine->export_field_slab(0));
+  REQUIRE(mean1 == Catch::Approx(equation_next(kEquationC0, kEquationTHot)).margin(1.0e-12));
+  REQUIRE_FALSE(engine->has_lyapunov());
   const auto diag = engine->diagnostics();
   REQUIRE(diag.finite);
   REQUIRE(std::isnan(diag.lyapunov));
+
   engine->save_internal_state();
   engine->set_auxiliary_slabs({std::span<const double>(cold)});
-  engine->step(dt, 1);
-  const double mean_cold = mean(engine->export_field_slab(0));
-  REQUIRE(mean_cold == Catch::Approx(next(mean1, T_cold)).margin(1.0e-12));
+  engine->step(kEquationDt, 1);
+  REQUIRE(equation_mean(engine->export_field_slab(0)) ==
+          Catch::Approx(equation_next(mean1, kEquationTCold)).margin(1.0e-12));
   engine->restore_internal_state();
-  REQUIRE(mean(engine->export_field_slab(0)) == Catch::Approx(mean1).margin(1.0e-12));
+  REQUIRE(equation_mean(engine->export_field_slab(0)) ==
+          Catch::Approx(mean1).margin(1.0e-12));
+  REQUIRE_THROWS_AS(engine->step(kEquationDt, 1), std::logic_error);
+
   engine->set_auxiliary_slabs({std::span<const double>(hot)});
-  engine->step(dt, 1);
-  REQUIRE(mean(engine->export_field_slab(0)) ==
-          Catch::Approx(next(mean1, T_hot)).margin(1.0e-12));
+  engine->step(kEquationDt, 1);
+  REQUIRE(equation_mean(engine->export_field_slab(0)) ==
+          Catch::Approx(equation_next(mean1, kEquationTHot)).margin(1.0e-12));
+  require_uniform(hot, kEquationTHot);
+  require_uniform(cold, kEquationTCold);
+}
+
+TEST_CASE("FFTReview: equation frozen inputs alias SLOTH storage and rebind on address changes",
+          "[FFT][Review][Equations]") {
+  using namespace Sloth::FFT;
+  auto engine = make_alouette_spectral_engine(MPI_COMM_WORLD, equation_config());
+  const auto c_slab = engine->mutable_field_slab(0);
+  std::ranges::fill(c_slab, kEquationC0);
+  std::vector<double> input(engine->grid_spec().local_size(), kEquationTHot);
+  engine->set_auxiliary_slabs({std::span<const double>(input)});
+  engine->finalize_initial_state();
+
+  // Omitting the notification after an in-place refresh distinguishes direct aliasing from
+  // the old copy-in path. The solver must not write through the ReadOnly binding.
+  std::ranges::fill(input, kEquationTCold);
+  engine->step(kEquationDt, 1);
+  const double mean1 = equation_mean(engine->export_field_slab(0));
+  REQUIRE(mean1 == Catch::Approx(equation_next(kEquationC0, kEquationTCold)).margin(1.0e-12));
+
+  std::vector<double> rebound(engine->grid_spec().local_size(), kEquationTHot);
+  engine->set_auxiliary_slabs({std::span<const double>(rebound)});
+  engine->step(kEquationDt, 1);
+  REQUIRE(equation_mean(engine->export_field_slab(0)) ==
+          Catch::Approx(equation_next(mean1, kEquationTHot)).margin(1.0e-12));
+  REQUIRE(engine->export_field_slab(0).data() == c_slab.data());
+  require_uniform(input, kEquationTCold);
+  require_uniform(rebound, kEquationTHot);
+}
+
+TEST_CASE("FFTReview: one-rank equation binding rejection is collective and retryable",
+          "[FFT][Review][Equations][MPI]") {
+  using namespace Sloth::FFT;
+  int rank = 0, size = 1;
+  MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+  MPI_Comm_size(MPI_COMM_WORLD, &size);
+  if (size < 2) {
+    SKIP("Requires at least 2 MPI ranks");
+  }
+
+  auto engine = make_alouette_spectral_engine(MPI_COMM_WORLD, equation_config());
+  std::ranges::fill(engine->mutable_field_slab(0), kEquationC0);
+  std::vector<double> good(engine->grid_spec().local_size(), kEquationTHot);
+  std::vector<std::span<const double>> rejected;
+  if (rank != size - 1) rejected.emplace_back(good);
+  REQUIRE_THROWS_AS(engine->set_auxiliary_slabs(rejected), std::runtime_error);
+
+  std::vector<std::span<const double>> accepted;
+  accepted.emplace_back(good);
+  REQUIRE_NOTHROW(engine->set_auxiliary_slabs(accepted));
+  engine->finalize_initial_state();
+  engine->step(kEquationDt, 1);
+  REQUIRE(equation_mean(engine->export_field_slab(0)) ==
+          Catch::Approx(equation_next(kEquationC0, kEquationTHot)).margin(1.0e-12));
+}
+
+TEST_CASE("FFTReview: equation ABM rejection retry matches a clean trajectory",
+          "[FFT][Review][Equations]") {
+  using namespace Sloth::FFT;
+  auto cfg = equation_config();
+  cfg.time_integrator = "abm";
+  cfg.abm_corr_steps = 1;
+  auto clean = make_alouette_spectral_engine(MPI_COMM_WORLD, cfg);
+  auto retry = make_alouette_spectral_engine(MPI_COMM_WORLD, cfg);
+  std::vector<double> clean_hot(clean->grid_spec().local_size(), kEquationTHot);
+  std::vector<double> retry_hot(retry->grid_spec().local_size(), kEquationTHot);
+  std::vector<double> retry_cold(retry->grid_spec().local_size(), kEquationTCold);
+  std::ranges::fill(clean->mutable_field_slab(0), kEquationC0);
+  std::ranges::fill(retry->mutable_field_slab(0), kEquationC0);
+  clean->set_auxiliary_slabs({std::span<const double>(clean_hot)});
+  retry->set_auxiliary_slabs({std::span<const double>(retry_hot)});
+  clean->finalize_initial_state();
+  retry->finalize_initial_state();
+
+  clean->step(kEquationDt, 1);
+  retry->step(kEquationDt, 1);
+  const double clean_mean1 = equation_mean(clean->export_field_slab(0));
+  const double retry_mean1 = equation_mean(retry->export_field_slab(0));
+  REQUIRE(retry_mean1 == Catch::Approx(clean_mean1).margin(1.0e-12));
+
+  retry->save_internal_state();
+  clean->step(kEquationDt, 1);
+  retry->set_auxiliary_slabs({std::span<const double>(retry_cold)});
+  retry->step(kEquationDt, 1);
+  retry->restore_internal_state();
+  retry->set_auxiliary_slabs({std::span<const double>(retry_hot)});
+  retry->step(kEquationDt, 1);
+  const double clean_mean2 = equation_mean(clean->export_field_slab(0));
+  const double retry_mean2 = equation_mean(retry->export_field_slab(0));
+  REQUIRE(retry_mean2 == Catch::Approx(clean_mean2).margin(1.0e-12));
+
+  clean->step(kEquationDt, 1);
+  retry->step(kEquationDt, 1);
+  const double clean_mean3 = equation_mean(clean->export_field_slab(0));
+  const double retry_mean3 = equation_mean(retry->export_field_slab(0));
+  REQUIRE(retry_mean3 == Catch::Approx(clean_mean3).margin(1.0e-12));
+  require_uniform(retry_hot, kEquationTHot);
+  require_uniform(retry_cold, kEquationTCold);
+}
+
+TEST_CASE("FFTReview: non-finite equation energy invalidates diagnostics when energy exists",
+          "[FFT][Review][Equations]") {
+  using namespace Sloth::FFT;
+  auto engine = make_alouette_spectral_engine(MPI_COMM_WORLD, equation_config("diagnostic"));
+  std::ranges::fill(engine->mutable_field_slab(0), 1.0e200);
+  const std::vector<double> hot(engine->grid_spec().local_size(), kEquationTHot);
+  engine->set_auxiliary_slabs({std::span<const double>(hot)});
+  engine->finalize_initial_state();
+  REQUIRE(engine->has_lyapunov());
+  const auto diag = engine->diagnostics();
+  REQUIRE_FALSE(diag.finite);
+  REQUIRE_FALSE(std::isfinite(diag.lyapunov));
 }
 #endif

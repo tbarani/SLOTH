@@ -170,6 +170,8 @@ inline Sloth::Multiscale::ThermalRveConfig read_rve_config(
   cfg.r2c = params.template get_param_value_or_default<bool>("r2c", true);
   cfg.update_cadence =
       std::max(1, params.template get_param_value_or_default<int>("update_cadence", 1));
+  cfg.transactional_trials =
+      params.template get_param_value_or_default<bool>("transactional_trials", false);
   const int seed_int = params.template get_param_value_or_default<int>("global_seed", 42);
   if (seed_int < 0) {
     throw std::invalid_argument("MultiscaleThermalProblem: global_seed must be non-negative.");
@@ -580,6 +582,9 @@ void MultiscaleThermalProblem<VAR, PST>::commit_time_scheme_state() {
   if (impl_->pool != nullptr) {
     impl_->pool->commit_state();
   }
+  // The specialized values are now accepted; do not let a later restore
+  // erase them using the previous trial key.
+  impl_->trial_csv_key.reset();
 }
 
 template <class VAR, class PST>

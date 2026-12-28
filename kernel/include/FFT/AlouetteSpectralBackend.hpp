@@ -77,6 +77,8 @@ struct AlouetteSpectralConfig {
   /// Inner Alouette model.equationSystem JSON, not a JIT spec or a run file.
   std::string equation_system_json;
   /// Semantic names in SLOTH variable and flattened auxiliary order, respectively.
+  /// Evolved slabs use stable ReadWrite Host storage; auxiliary spans are borrowed ReadOnly
+  /// and must remain alive at the same address until replaced through set_auxiliary_slabs().
   std::vector<std::string> equation_fields;
   std::vector<std::string> equation_inputs;
 

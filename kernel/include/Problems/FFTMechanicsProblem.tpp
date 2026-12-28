@@ -254,6 +254,8 @@ inline bool all_coeffs_time_independent(const std::vector<Coefficients>& coeffs)
 
 inline Sloth::FFT::MechanicsSolveOptions read_solve_options(const Parameters& params) {
   Sloth::FFT::MechanicsSolveOptions opts;
+  opts.sweep_unit_loads =
+      params.template get_param_value_or_default<bool>("sweep_unit_loads", false);
   opts.max_iter = params.template get_param_value_or_default<int>("max_iter", 500);
   opts.eta_tol = params.template get_param_value_or_default<double>("eta_tol", 1.0e-8);
   opts.warm_start = params.template get_param_value_or_default<bool>("warm_start", true);
@@ -270,6 +272,10 @@ inline Sloth::FFT::MechanicsSolveOptions read_solve_options(const Parameters& pa
 
   opts.solver_type =
       params.template get_param_value_or_default<std::string>("solver_type", "fixed_point");
+  if (opts.sweep_unit_loads && opts.solver_type != "fixed_point" && !opts.solver_type.empty()) {
+    throw std::invalid_argument(
+        "FFTMechanicsProblem: sweep_unit_loads requires solver_type='fixed_point'.");
+  }
   opts.newton.krylov_rtol = params.template get_param_value_or_default<double>("krylov_rtol", 1.0e-4);
   opts.newton.krylov_max_iter = params.template get_param_value_or_default<int>("krylov_max_iter", 60);
   opts.newton.krylov_restart = params.template get_param_value_or_default<int>("krylov_restart", 30);

@@ -25,13 +25,16 @@
  *
  */
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <vector>
 
 #include "./MechanicsInclusionCoefficients.hpp"
+#include "FFT/AlouetteMechanicsBackend.hpp"
 #include "Sloth/sloth.hpp"
 #include "Sloth/tests.hpp"
 
@@ -344,6 +347,66 @@ int main(int argc, char* argv[]) {
       }
       ok = ok && r_ps.converged && (max_stress_diff < 1.0e-10);
     }
+  }
+
+  // Part D: opt-in typed stiffness sweep preserves the requested load and invalidates failures.
+  {
+    Sloth::FFT::AlouetteMechanicsConfig cfg;
+    cfg.dim = 2;
+    // The R2C half spectrum must have at least four columns for the np4 test.
+    cfg.nx = 8;
+    cfg.ny = 8;
+    cfg.lx = 1.0;
+    cfg.ly = 1.0;
+    cfg.coefficients = Coefficients(Coefficient(Glossary::LameFirstParameter, 2.0),
+                                    Coefficient(Glossary::ShearModulus, 1.0));
+    auto engine = Sloth::FFT::make_alouette_mechanics_engine(MPI_COMM_WORLD, cfg);
+    engine->set_auxiliary_slabs({}, 0.0, 1.0);
+
+    Sloth::FFT::MechanicsSolveOptions opts;
+    opts.macro_strain = {0.01, -0.005, 0.0, 0.002, 0.0, 0.0};
+    opts.max_iter = 200;
+    opts.eta_tol = 1.0e-10;
+    opts.warm_start = false;
+    const auto baseline = engine->solve(opts);
+    opts.sweep_unit_loads = true;
+    const auto swept = engine->solve(opts);
+
+    // Generalized plane strain has five active columns; zz is a measured row only.
+    constexpr std::array<double, 36> expected{
+        4.0, 2.0, 0.0, 0.0, 0.0, 0.0,
+        2.0, 4.0, 0.0, 0.0, 0.0, 0.0,
+        2.0, 2.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 2.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0, 2.0, 0.0,
+        0.0, 0.0, 0.0, 0.0, 0.0, 2.0};
+    bool sweep_ok = baseline.converged && !baseline.has_stiffness && swept.converged &&
+                    swept.has_stiffness;
+    for (std::size_t k = 0; k < expected.size(); ++k) {
+      sweep_ok = sweep_ok && std::abs(swept.stiffness[k] - expected[k]) < 1.0e-8;
+    }
+    for (std::size_t c = 0; c < 6; ++c) {
+      sweep_ok = sweep_ok &&
+                 std::abs(swept.mean_stress[c] - baseline.mean_stress[c]) < 1.0e-8 &&
+                 std::abs(swept.mean_strain[c] - baseline.mean_strain[c]) < 1.0e-10;
+    }
+
+    bool newton_rejected = false;
+    try {
+      auto newton_opts = opts;
+      newton_opts.solver_type = "newton";
+      (void)engine->solve(newton_opts);
+    } catch (const std::invalid_argument&) {
+      newton_rejected = true;
+    }
+    sweep_ok = sweep_ok && newton_rejected;
+
+    auto failed_opts = opts;
+    failed_opts.max_iter = 0;
+    const auto failed = engine->solve(failed_opts);
+    sweep_ok = sweep_ok && !failed.converged && !failed.has_stiffness &&
+               std::isnan(failed.stiffness[0]);
+    ok = ok && sweep_ok;
   }
 
   //---------------------------------------
